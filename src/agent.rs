@@ -4327,6 +4327,25 @@ Error ID: 7b3ba3a4-9e9a-47ae-857b-b174b08a0214-229\n\
     }
 
     #[test]
+    fn a_repeated_vibe_execution_status_is_looping() {
+        let m = compiled();
+        // Vibe records each failed generation attempt as a live status
+        // line. The returned composer is present underneath it, so the
+        // ordinary manifest verdict would otherwise be idle.
+        let status = "⠋ Generating… (3m56s Esc/Ctrl+C to interrupt)";
+        let screen = format!(
+            "{status}\n{status}\n{status}\n"
+                "──────── DeepSeek V4.1 Flash[max] · accept edits · auto-approve ─\n"
+                ">\n"
+                "~/project usage ▏ 0% · ctx █▉ 126k/400k\n"
+        );
+        let hit = classify_screen(&m, "vibe-rs", &screen, false, false)
+            .expect("repeated Vibe execution should classify");
+        assert_eq!(hit.state, AgentState::Looping, "{hit:?}");
+        assert!(hit.summary.starts_with("repeating: Generating"), "{hit:?}");
+    }
+
+    #[test]
     fn a_retry_banner_alone_is_not_a_loop() {
         // A retry banner is how healthy recovery looks: the counter
         // changes, and the line is a status banner, not a result or a
