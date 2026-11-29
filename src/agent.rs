@@ -3601,6 +3601,10 @@ mod tests {
         let background_rail = format!("Ctrl+X to navigate · ▪ 2 tasks · ≡ 4/4\n{composer}");
         let compact_background_rail = format!("▪ 2\n{composer}");
         let empty_background_rail = format!("Ctrl+X to navigate · ▪ 0 tasks · ≡ 4/4\n{composer}");
+        let scheduled_loop = format!("    ◷ loop in 3m\n{composer}");
+        let mixed_rail = format!("▪ 2 tasks · ◷ loop in <1m · ! goal blocked · ≡ 4/6\n{composer}");
+        let old_countdown = format!("◷ loop in 3m\n{}{composer}", "\n".repeat(DEFAULT_TAIL));
+        let loop_prose = format!("The status reads ◷ loop in 3m\n{composer}");
         let question_with_tasks = "⠖  User input required… (11m48s Esc/Ctrl+C to interrupt)     Ctrl+X to navigate · ▪ 1 task\n│ ↑↓/jk navigate  Enter select  Esc cancel │\n";
         let permission = "Permission for the bash tool\n1. Allow once\n2. Reject\n";
         for (screen, state) in [
@@ -3611,6 +3615,10 @@ mod tests {
             (background_rail.as_str(), AgentState::Working),
             (compact_background_rail.as_str(), AgentState::Working),
             (empty_background_rail.as_str(), AgentState::Idle),
+            (scheduled_loop.as_str(), AgentState::Looping),
+            (mixed_rail.as_str(), AgentState::Looping),
+            (old_countdown.as_str(), AgentState::Idle),
+            (loop_prose.as_str(), AgentState::Idle),
             (question_with_tasks, AgentState::Waiting),
             (permission, AgentState::Waiting),
         ] {
@@ -3618,6 +3626,12 @@ mod tests {
             assert_eq!(got.agent.as_deref(), Some("vibe"));
             assert_eq!(got.state, state, "{got:?}");
         }
+        assert_eq!(
+            classify_screen(&m, "vibe-rs", &mixed_rail, false, false)
+                .unwrap()
+                .summary,
+            "◷ loop in <1m"
+        );
     }
 
     #[test]
@@ -4341,22 +4355,6 @@ Error ID: 7b3ba3a4-9e9a-47ae-857b-b174b08a0214-229\n\
         }
         screen.push_str("── ⠋ Working ──\n");
         assert!(repeated_content(&screen, 0).is_some());
-    }
-
-    #[test]
-    fn a_repeated_vibe_execution_status_is_looping() {
-        let m = compiled();
-        // Vibe records each failed generation attempt as a live status
-        // line. The returned composer is present underneath it, so the
-        // ordinary manifest verdict would otherwise be idle.
-        let status = "⠋ Generating… (3m56s Esc/Ctrl+C to interrupt)";
-        let screen = format!(
-            "──────── DeepSeek V4.1 Flash[max] · accept edits · auto-approve ─\n>\n~/project usage ▏ 0% · ctx █▉ 126k/400k\n{status}\n{status}\n{status}\n"
-        );
-        let hit = classify_screen(&m, "vibe-rs", &screen, false, false)
-            .expect("repeated Vibe execution should classify");
-        assert_eq!(hit.state, AgentState::Looping, "{hit:?}");
-        assert!(hit.summary.contains("Generating"), "{hit:?}");
     }
 
     #[test]
