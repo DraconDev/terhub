@@ -4334,7 +4334,10 @@ Error ID: 7b3ba3a4-9e9a-47ae-857b-b174b08a0214-229\n\
         // ordinary manifest verdict would otherwise be idle.
         let status = "⠋ Generating… (3m56s Esc/Ctrl+C to interrupt)";
         let screen = format!(
-            "{status}\n{status}\n{status}\n──────── DeepSeek V4.1 Flash[max] · accept edits · auto-approve ─\n>\n~/project usage ▏ 0% · ctx █▉ 126k/400k\n"
+            "Vibe output from the current attempt\n"
+                .to_string()
+                + &format!("{status}\n{status}\n{status}\n")
+                + "──────── DeepSeek V4.1 Flash[max] · accept edits · auto-approve ─\n>\n~/project usage ▏ 0% · ctx █▉ 126k/400k\n"
         );
         let hit = classify_screen(&m, "vibe-rs", &screen, false, false)
             .expect("repeated Vibe execution should classify");
