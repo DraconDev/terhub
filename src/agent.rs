@@ -715,8 +715,9 @@ impl CompiledManifest {
             if self.phase.iter().any(|r| r.is_match(line)) {
                 phase = Some(i);
             }
-            if is_explicit_loop_status(line) {
-                loop_status = Some(i);
+            let fresh = i >= fresh_from;
+            if fresh && self.agent.eq_ignore_ascii_case("vibe") {
+                loop_status = vibe_loop_countdown(line).or(loop_status);
             }
             let is_work = self.working.iter().any(|r| r.is_match(line)) || is_busy;
             if is_work {
@@ -725,7 +726,6 @@ impl CompiledManifest {
             // A need marker only counts inside the fresh window (see
             // `fresh_from`): a deep tail must not turn old scrollback
             // into a red row.
-            let fresh = i >= fresh_from;
             if fresh && self.limited.iter().any(|r| r.is_match(line)) && is_quota_wall(line) {
                 hit = Some((AgentState::Limited, i));
                 limited_at = Some(i);
@@ -883,6 +883,17 @@ impl CompiledManifest {
             let phase = phase.map(|pi| screen_summary_line(tail[pi]));
             (state, screen_summary_line(line), phase)
         });
+        if let Some(countdown) = loop_status
+            && !verdict.as_ref().is_some_and(|(state, _, _)| {
+                matches!(state, AgentState::Waiting | AgentState::Limited | AgentState::Error)
+            })
+        {
+            return Some((
+                AgentState::Looping,
+                countdown.to_string(),
+                phase.map(|pi| screen_summary_line(tail[pi])),
+            ));
+        }
         // One state is not a line: repetition is a property of the
         // whole capture (the same error, the same command, over and
         // over — the scrollback's own evidence that the agent is
@@ -1608,18 +1619,11 @@ fn is_chrome_line(flat: &str) -> bool {
     flat.starts_with("...") && (flat.contains("earlier lines") || flat.contains("more lines"))
 }
 
-/// Whether a content line counts as something to loop on: it must be a
-/// command or live execution status the agent repeated, or a failure it
-/// hit. A repeated sentence (an audit note, a table row, a file listing)
-/// is ordinary content. Repeated execution status is useful evidence for
-/// TUIs such as Vibe, which render a command or generation attempt without
-/// a shell-style `$` prefix.
+/// A repeated command or failure can signal a loop.
 fn is_repeatable(flat: &str) -> bool {
     let lower = flat.to_ascii_lowercase();
     flat.starts_with("$ ")
         || flat.starts_with("> ")
-        || lower.contains("running command")
-        || lower.contains("generating")
         || lower.contains("error:")
         || lower.contains("failed")
         || lower.contains("failure:")
@@ -1629,14 +1633,13 @@ fn is_repeatable(flat: &str) -> bool {
         || lower.contains("quota")
 }
 
-/// Whether a CLI published an explicit loop scheduler/status marker.
-fn is_explicit_loop_status(line: &str) -> bool {
-    let lower = line.trim_start().to_ascii_lowercase();
-    lower.starts_with("◷ loop in ")
-        || lower.starts_with("⟳ loop in ")
-        || lower.starts_with("↻ loop in ")
-        || lower.starts_with("looping")
-        || lower.starts_with("repeating")
+/// Vibe shows the next scheduled turn in the status rail above its composer.
+fn vibe_loop_countdown(line: &str) -> Option<&str> {
+    static COUNTDOWN: std::sync::LazyLock<Regex> = std::sync::LazyLock::new(|| {
+        Regex::new(r"(?:^\s*| {2,}| · )(◷ loop in (?:<)?[0-9]+(?:[hms][0-9]+)*[hms])(?:\s+·|\s*$)")
+            .unwrap()
+    });
+    COUNTDOWN.captures(line)?.get(1).map(|m| m.as_str())
 }
 
 /// Collapse a run of digits to `#`, so `Retrying (3/15) in 60s` and
