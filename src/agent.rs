@@ -702,6 +702,7 @@ impl CompiledManifest {
         // and the freshest phase line (the agent saying what it is up to).
         let mut busy = None;
         let mut phase = None;
+        let mut loop_status = None;
         for (i, line) in tail.iter().enumerate() {
             // A busy line is working evidence: the agent is still doing
             // something on its own, even if its own turn has ended. A
@@ -713,6 +714,9 @@ impl CompiledManifest {
             }
             if self.phase.iter().any(|r| r.is_match(line)) {
                 phase = Some(i);
+            }
+            if is_explicit_loop_status(line) {
+                loop_status = Some(i);
             }
             let is_work = self.working.iter().any(|r| r.is_match(line)) || is_busy;
             if is_work {
@@ -1623,6 +1627,16 @@ fn is_repeatable(flat: &str) -> bool {
         || lower.contains("rate limit")
         || lower.contains("usage limit")
         || lower.contains("quota")
+}
+
+/// Whether a CLI published an explicit loop scheduler/status marker.
+fn is_explicit_loop_status(line: &str) -> bool {
+    let lower = line.trim_start().to_ascii_lowercase();
+    lower.starts_with("◷ loop in ")
+        || lower.starts_with("⟳ loop in ")
+        || lower.starts_with("↻ loop in ")
+        || lower.starts_with("looping")
+        || lower.starts_with("repeating")
 }
 
 /// Collapse a run of digits to `#`, so `Retrying (3/15) in 60s` and
