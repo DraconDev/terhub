@@ -1605,14 +1605,17 @@ fn is_chrome_line(flat: &str) -> bool {
 }
 
 /// Whether a content line counts as something to loop on: it must be a
-/// command the agent ran or a failure it hit. A repeated sentence
-/// (an audit note, a table row, a file listing) is ordinary content;
-/// a repeated command or error is an agent doing the same thing again
-/// and getting the same result.
+/// command or live execution status the agent repeated, or a failure it
+/// hit. A repeated sentence (an audit note, a table row, a file listing)
+/// is ordinary content. Repeated execution status is useful evidence for
+/// TUIs such as Vibe, which render a command or generation attempt without
+/// a shell-style `$` prefix.
 fn is_repeatable(flat: &str) -> bool {
     let lower = flat.to_ascii_lowercase();
     flat.starts_with("$ ")
         || flat.starts_with("> ")
+        || lower.contains("running command")
+        || lower.contains("generating")
         || lower.contains("error:")
         || lower.contains("failed")
         || lower.contains("failure:")
