@@ -682,6 +682,11 @@ impl CompiledManifest {
         // something that needs the operator now. With the default
         // tail this is the whole window, so nothing changes.
         let fresh_from = tail.len().saturating_sub(DEFAULT_TAIL);
+        let loop_from = if visible == 0 {
+            fresh_from
+        } else {
+            fresh_from.max(tail.len().saturating_sub(visible))
+        };
         // The veto scans the whole capture, not just the verdict tail:
         // tall status regions (task lists, goal panels) can push the
         // live-task line above the freshest 15 while the prompt stays
@@ -716,7 +721,7 @@ impl CompiledManifest {
                 phase = Some(i);
             }
             let fresh = i >= fresh_from;
-            if fresh && self.agent.eq_ignore_ascii_case("vibe") {
+            if i >= loop_from && self.agent.eq_ignore_ascii_case("vibe") {
                 loop_status = vibe_loop_countdown(line).or(loop_status);
             }
             let is_work = self.working.iter().any(|r| r.is_match(line)) || is_busy;
@@ -885,7 +890,10 @@ impl CompiledManifest {
         });
         if let Some(countdown) = loop_status
             && !verdict.as_ref().is_some_and(|(state, _, _)| {
-                matches!(state, AgentState::Waiting | AgentState::Limited | AgentState::Error)
+                matches!(
+                    state,
+                    AgentState::Waiting | AgentState::Limited | AgentState::Error
+                )
             })
         {
             return Some((
