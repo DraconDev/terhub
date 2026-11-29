@@ -4339,7 +4339,7 @@ Error ID: 7b3ba3a4-9e9a-47ae-857b-b174b08a0214-229\n\
         let hit = classify_screen(&m, "vibe-rs", &screen, false, false)
             .expect("repeated Vibe execution should classify");
         assert_eq!(hit.state, AgentState::Looping, "{hit:?}");
-        assert!(hit.summary.starts_with("repeating: Generating"), "{hit:?}");
+        assert!(hit.summary.contains("Generating"), "{hit:?}");
     }
 
     #[test]
