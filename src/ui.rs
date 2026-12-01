@@ -1036,8 +1036,9 @@ fn agent_text_style(name: &str, cfg: &crate::config::AppConfig, dim: Style) -> S
 /// a given set while the evenly spaced slots keep the result legible.
 fn active_agent_colors(app: &App) -> HashMap<String, Style> {
     let mut names: Vec<String> = app
-        .agents
-        .values()
+        .filtered
+        .iter()
+        .filter_map(|pane| app.agents.get(&pane.id))
         .filter_map(|r| {
             let name = r.agent.trim().to_lowercase();
             (!name.is_empty()).then_some(name)
