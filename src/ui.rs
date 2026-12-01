@@ -405,7 +405,7 @@ pub struct ClickAreas {
 pub fn render(frame: &mut Frame, app: &mut App) -> ClickAreas {
     app.expire_status();
     let pal = palette(app.config.palette());
-    let agent_colors = active_agent_colors(app, pal.dim);
+    let agent_colors = active_agent_colors(app);
     let area = frame.area();
     let chunks = Layout::vertical([
         Constraint::Length(1),
@@ -1035,7 +1035,7 @@ fn agent_text_style(name: &str, cfg: &crate::config::AppConfig, dim: Style) -> S
 /// letting independent hashes place several names in adjacent hues. Names
 /// are ordered by their stable hash, so the assignment is deterministic for
 /// a given set while the evenly spaced slots keep the result legible.
-fn active_agent_colors(app: &App, dim: Style) -> HashMap<String, Style> {
+fn active_agent_colors(app: &App) -> HashMap<String, Style> {
     let mut names: Vec<String> = app
         .agents
         .values()
@@ -1439,8 +1439,11 @@ fn render_table(
                 // eye lands the pair as one owner instead of two greys.
                 Cell::from(handle_cell).style(
                     rec.filter(|r| !r.handle.is_empty())
-                        .map(|r| agent_text_style(&r.agent, &app.config, pal.dim))
-                        .or_else(|| agent_colors.get(&r.agent.to_lowercase()).cloned())
+                        .and_then(|r| agent_colors.get(&r.agent.to_lowercase()).cloned())
+                        .or_else(|| {
+                            rec.filter(|r| !r.handle.is_empty())
+                                .map(|r| agent_text_style(&r.agent, &app.config, pal.dim))
+                        })
                         .unwrap_or(pal.dim),
                 ),
                 Cell::from(state).style(state_style),
