@@ -1054,6 +1054,7 @@ fn active_agent_colors(app: &App, dim: Style) -> HashMap<String, Style> {
         return HashMap::new();
     }
     names.sort_by_key(|name| agent_palette_index(name, palette.len()));
+    let count = names.len();
     names
         .into_iter()
         .enumerate()
@@ -1064,22 +1065,12 @@ fn active_agent_colors(app: &App, dim: Style) -> HashMap<String, Style> {
                 .get(&name)
                 .map(|spec| crate::config::parse_style_spec(spec))
                 .unwrap_or_else(|| {
-                    let slot = rank * palette.len() / names_len(app, &name);
+                    let slot = rank * palette.len() / count;
                     crate::config::parse_style_spec(palette[slot.min(palette.len() - 1)])
                 });
             (name, style)
         })
         .collect()
-}
-
-fn names_len(app: &App, _name: &str) -> usize {
-    app.agents
-        .values()
-        .map(|r| r.agent.trim().to_lowercase())
-        .filter(|name| !name.is_empty())
-        .collect::<std::collections::HashSet<_>>()
-        .len()
-        .max(1)
 }
 
 /// Index into the agent palette. FNV-1a spreads its entropy into the
