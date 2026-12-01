@@ -956,13 +956,16 @@ pub(crate) fn merge_record_owned(
         }
         _ => None,
     };
-    // Vibe's phase patterns identify live background tasks. Its foreground
-    // process and display can both sit still while those tasks run.
-    let vibe_background_work = agent == "vibe"
+    // Vibe and Gemini (including agy) publish phase lines for live
+    // background work. Their screen and CPU clocks can both sit still
+    // while a task is running.
+    let background_work = matches!(agent.as_str(), "vibe" | "gemini")
         && screen.as_ref().is_some_and(|hit| {
-            hit.agent.as_deref() == Some("vibe") && hit.state == Working && hit.phase.is_some()
+            hit.agent.as_deref() == Some(agent.as_str())
+                && hit.state == Working
+                && hit.phase.is_some()
         });
-    if !vibe_background_work
+    if !background_work
         && let Some((stuck_since, stuck_summary)) = stuck_gate_trip(
             final_state,
             &StuckGate {
@@ -987,7 +990,7 @@ pub(crate) fn merge_record_owned(
     // gate first (so a recently-frozen hang escalates before the
     // demotion can mask it), then promotion.
     if final_state == Working
-        && !vibe_background_work
+        && !background_work
         && quiet_idle_secs > 0
         && quiet_for >= quiet_idle_secs
     {

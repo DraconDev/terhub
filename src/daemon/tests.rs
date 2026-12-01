@@ -821,6 +821,45 @@ fn frozen_screen_makes_a_live_agent_idle() {
 }
 
 #[test]
+fn agy_running_script_stays_working_on_a_quiet_screen() {
+    let now = 100_000;
+    let (manifests, _) = crate::agent::compile_all_lossy(&crate::agent::builtin_manifests());
+    let task = "● [03:44:38] bun scripts/cross-fixture-audit.mjs running";
+    let screen =
+        format!(">\n────\n  {task}\n────\n? for shortcuts  Gemini 4 Hydrogen · 1 task(s) · /tasks");
+    let hit = crate::agent::classify_screen(&manifests, "agy", &screen, false, false);
+
+    // The task bar stays static while the script runs, and both the agent
+    // and its script can go without using CPU while waiting on I/O.
+    for quiet_for in [STUCK_SECS, QUIET_IDLE_SECS + 300] {
+        let mut old = carried(
+            "gemini",
+            AgentState::Working,
+            500,
+            now - quiet_for,
+            now - 900,
+        );
+        old.quiet_since = now - quiet_for;
+        let rec = merge_record_owned(
+            Some(&old),
+            false,
+            hit.clone(),
+            Some(("gemini", 500, old.agent_start)),
+            &test_pane(),
+            false,
+            now,
+            STUCK_SECS,
+            QUIET_IDLE_SECS,
+            WAITING_IDLE_SECS,
+            DONE_IDLE_SECS,
+        )
+        .expect("no record");
+        assert_eq!(rec.state, AgentState::Working, "quiet for {quiet_for}s");
+        assert_eq!(rec.summary, task);
+    }
+}
+
+#[test]
 fn quiet_idle_survives_the_poll_loop() {
     // The merge alone is not the feature: the poller re-evaluates quiet
     // with refresh_quiet right after, and a summary the flip itself
