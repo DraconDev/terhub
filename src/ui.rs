@@ -405,6 +405,7 @@ pub struct ClickAreas {
 pub fn render(frame: &mut Frame, app: &mut App) -> ClickAreas {
     app.expire_status();
     let pal = palette(app.config.palette());
+    let agent_colors = active_agent_colors(app, pal.dim);
     let area = frame.area();
     let chunks = Layout::vertical([
         Constraint::Length(1),
@@ -426,7 +427,7 @@ pub fn render(frame: &mut Frame, app: &mut App) -> ClickAreas {
     // The selector bar manages its own horizontal scroll; the table body is
     // the area minus top/bottom borders minus the header row.
     let (sessions_area, segments) = render_selector(frame, app, &pal, chunks[0]);
-    let (panes_area, header_hits) = render_table(frame, app, &pal, chunks[1]);
+    let (panes_area, header_hits) = render_table(frame, app, &pal, &agent_colors, chunks[1]);
 
     let (status, style) = match &app.status {
         Some(s) => (s.clone(), pal.status),
@@ -1028,6 +1029,57 @@ fn agent_text_style(name: &str, cfg: &crate::config::AppConfig, dim: Style) -> S
     let palette = agent_palette(cfg);
     let idx = agent_palette_index(&name.to_lowercase(), palette.len());
     crate::config::parse_style_spec(palette[idx])
+}
+
+/// Spread the agents currently on screen across the palette instead of
+/// letting independent hashes place several names in adjacent hues. Names
+/// are ordered by their stable hash, so the assignment is deterministic for
+/// a given set while the evenly spaced slots keep the result legible.
+fn active_agent_colors(app: &App, dim: Style) -> HashMap<String, Style> {
+    let mut names: Vec<String> = app
+        .agents
+        .values()
+        .filter_map(|r| {
+            let name = r.agent.trim().to_lowercase();
+            (!name.is_empty()).then_some(name)
+        })
+        .collect();
+    names.sort();
+    names.dedup();
+    if names.is_empty() || !app.config.color_agents {
+        return HashMap::new();
+    }
+    let palette = agent_palette(&app.config);
+    if palette.is_empty() {
+        return HashMap::new();
+    }
+    names.sort_by_key(|name| agent_palette_index(name, palette.len()));
+    names
+        .into_iter()
+        .enumerate()
+        .map(|(rank, name)| {
+            let style = app
+                .config
+                .agent_styles
+                .get(&name)
+                .map(|spec| crate::config::parse_style_spec(spec))
+                .unwrap_or_else(|| {
+                    let slot = rank * palette.len() / names_len(app, &name);
+                    crate::config::parse_style_spec(palette[slot.min(palette.len() - 1)])
+                });
+            (name, style)
+        })
+        .collect()
+}
+
+fn names_len(app: &App, _name: &str) -> usize {
+    app.agents
+        .values()
+        .map(|r| r.agent.trim().to_lowercase())
+        .filter(|name| !name.is_empty())
+        .collect::<std::collections::HashSet<_>>()
+        .len()
+        .max(1)
 }
 
 /// Index into the agent palette. FNV-1a spreads its entropy into the
