@@ -1161,6 +1161,7 @@ fn render_table(
     frame: &mut Frame,
     app: &mut App,
     pal: &Palette,
+    agent_colors: &HashMap<String, Style>,
     area: Rect,
 ) -> (Rect, Vec<HeaderHit>) {
     let compact = app.config.compact();
@@ -1297,7 +1298,10 @@ fn render_table(
             };
             let (agent, agent_style) = match rec {
                 Some(r) => {
-                    let mut st = agent_text_style(&r.agent, &app.config, pal.dim);
+                    let mut st = agent_colors
+                        .get(&r.agent.to_lowercase())
+                        .cloned()
+                        .unwrap_or_else(|| agent_text_style(&r.agent, &app.config, pal.dim));
                     if is_needy {
                         st = st.add_modifier(Modifier::BOLD);
                     }
@@ -1436,6 +1440,7 @@ fn render_table(
                 Cell::from(handle_cell).style(
                     rec.filter(|r| !r.handle.is_empty())
                         .map(|r| agent_text_style(&r.agent, &app.config, pal.dim))
+                        .or_else(|| agent_colors.get(&r.agent.to_lowercase()).cloned())
                         .unwrap_or(pal.dim),
                 ),
                 Cell::from(state).style(state_style),
