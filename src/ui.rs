@@ -979,10 +979,9 @@ fn render_selector(
 fn state_style(state: crate::agent::AgentState, pal: &Palette) -> Style {
     use crate::agent::AgentState;
     match state {
-        AgentState::Waiting
-        | AgentState::Error
-        | AgentState::Stuck
-        | AgentState::Limited => Style::default().fg(Color::Red).add_modifier(Modifier::BOLD),
+        AgentState::Waiting | AgentState::Error | AgentState::Stuck | AgentState::Limited => {
+            Style::default().fg(Color::Red).add_modifier(Modifier::BOLD)
+        }
         // Looping is actionable like the other attention states, but it
         // gets its own hue so a repeating agent is distinguishable from a
         // pane waiting for input or reporting an error.

@@ -1271,10 +1271,9 @@ impl TimelineView {
 fn state_style(state: AgentState) -> ratatui::style::Style {
     use ratatui::style::{Color, Modifier, Style};
     match state {
-        AgentState::Waiting
-        | AgentState::Error
-        | AgentState::Stuck
-        | AgentState::Limited => Style::default().fg(Color::Red).add_modifier(Modifier::BOLD),
+        AgentState::Waiting | AgentState::Error | AgentState::Stuck | AgentState::Limited => {
+            Style::default().fg(Color::Red).add_modifier(Modifier::BOLD)
+        }
         AgentState::Looping => Style::default()
             .fg(Color::LightMagenta)
             .add_modifier(Modifier::BOLD),

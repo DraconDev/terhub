@@ -3887,9 +3887,8 @@ mod tests {
             "⠋ Working… (esc to interrupt)",
             "◈ Calling tools (27m · esc to interrupt)",
         ] {
-            let screen = format!(
-                "{status}\n› Ask Codex to do anything\n  ← for agents · ? for shortcuts\n"
-            );
+            let screen =
+                format!("{status}\n› Ask Codex to do anything\n  ← for agents · ? for shortcuts\n");
             assert_eq!(
                 classify_screen(&m, "codex", &screen, false, false),
                 hit(Some("codex"), AgentState::Working, status)
