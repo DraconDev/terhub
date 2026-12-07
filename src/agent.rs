@@ -732,35 +732,27 @@ impl CompiledManifest {
             if i >= loop_from && self.agent.eq_ignore_ascii_case("vibe") {
                 loop_status = vibe_loop_countdown(line).or(loop_status);
             }
-            let is_work = self.working.iter().any(|r| r.is_match(line)) || is_busy;
+            let pi_retry = (i >= loop_from && self.agent.eq_ignore_ascii_case("pi"))
+                .then(|| pi_retry_countdown(line))
+                .flatten();
+            let quota_wall = fresh && self.limited.iter().any(|r| r.is_match(line)) && is_quota_wall(line);
+            let prompt_open = matches!(hit, Some((AgentState::Waiting, _)))
+                && asked_at.is_some_and(|a| quota_at.is_none_or(|(_, q)| a >= q));
+            let is_work = (self.working.iter().any(|r| r.is_match(line)) || is_busy)
+                && !(pi_retry.is_some() && prompt_open);
             if is_work {
                 work = Some(i);
             }
-            // A need marker only counts inside the fresh window (see
-            // `fresh_from`): a deep tail must not turn old scrollback
-            // into a red row.
-            let quota_wall = fresh && self.limited.iter().any(|r| r.is_match(line)) && is_quota_wall(line);
-            // Only pair a live retry banner with a quota wall that is still the
-            // current verdict. A newer real input prompt, error or active turn
-            // ends the association; a bare composer does not.
-            let auto_retry = if i < loop_from {
-                None
-            } else if quota_wall {
-                explicit_quota_retry(line)
-            } else if self.agent.eq_ignore_ascii_case("pi")
-                && quota_at.is_some_and(|(_, q)| q >= loop_from)
-                && match hit {
-                    Some((AgentState::Limited | AgentState::Retrying, _)) => true,
-                    Some((AgentState::Waiting, wi)) => {
-                        is_prompt_chrome(tail[wi]) && asked_at.is_none_or(|a| a < wi)
-                    }
-                    _ => false,
-                }
-            {
-                pi_retry_countdown(line)
-            } else {
-                None
-            };
+            // Only pair the agent's own live retry banner with a current quota
+            // wall. A provider's reset hint is not evidence of a local timer.
+            // A newer prompt, error or active turn ends this association.
+            let auto_retry = pi_retry.filter(|_| {
+                !prompt_open
+                    && (quota_wall
+                        || (quota_at.is_some_and(|(_, q)| q >= loop_from)
+                            && matches!(hit, Some((AgentState::Limited | AgentState::Retrying | AgentState::Waiting, _)))))
+            });
+            // Need markers only count inside the fresh window.
             if let Some(clock) = auto_retry {
                 hit = Some((AgentState::Retrying, i));
                 quota_at = hit;
@@ -1687,18 +1679,6 @@ fn vibe_loop_countdown(line: &str) -> Option<&str> {
             .unwrap()
     });
     COUNTDOWN.captures(line)?.get(1).map(|m| m.as_str())
-}
-
-/// An affirmative retry clause on the wall itself, not reset advice such as
-/// "try again in …", "retry after …", or a quoted Retry-After header.
-fn explicit_quota_retry(line: &str) -> Option<&str> {
-    static CLOCK: std::sync::LazyLock<Regex> = std::sync::LazyLock::new(|| {
-        Regex::new(concat!(
-            r"(?i)(?:^|[.!;]\s+| · )\s*((?:automatically retrying|(?:we )?will retry automatically|auto-retry(?: scheduled)?) in ",
-            r"[0-9]+(?:\s*(?:days?|hours?|minutes?|seconds?|hrs?|mins?|secs?|[dhms]))(?:\s*[0-9]+[dhms])*)(?:\s*$|[.!;]| · )"
-        )).unwrap()
-    });
-    CLOCK.captures(line)?.get(1).map(|m| m.as_str())
 }
 
 /// Positive retry evidence from Pi's own UI, paired with a visible quota wall
