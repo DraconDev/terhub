@@ -853,14 +853,12 @@ pub(crate) fn merge_record_owned(
     done_idle_secs: u64,
 ) -> Option<AgentRecord> {
     use AgentState::{Done, Idle, Unknown, Waiting, Working};
-    let screen = screen.filter(|hit| {
-        proc_hit.is_none_or(|(agent, _, _)| {
-            hit.agent.as_deref().is_none_or(|name| name.eq_ignore_ascii_case(agent))
-        })
-    });
     let (agent, state, source) = match (proc_hit, screen.as_ref()) {
         (Some((pa, _, _)), hit) => {
-            let state = hit.map_or(Unknown, |h| h.state);
+            let state = hit.map_or_else(
+                || carried.map(|old| old.state).unwrap_or(Unknown),
+                |h| h.state,
+            );
             // Only an editor in the agent's own process tree can block it.
             let state = if matches!(state, Unknown | Working)
                 && is_editor_command(&pane.command) && has_editor
