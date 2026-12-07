@@ -651,31 +651,7 @@ pub(crate) fn apply_hook_stuck_gate(
     }
 }
 
-/// A hook `idle` is defeasible: pi's `agent_end` fires when the main
-/// turn ends, but retry loops, detached audit workers, and background
-/// subagents keep going after it. When the live screen proves
-/// same-agent work (Working) or a needs-you verdict
-/// (Waiting/Error/Limited), the hook's verdict is stale and the screen
-/// wins. Returns the promoted (state, since, summary) or None to carry
-/// idle forward.
-///
-/// Anonymous screen hits only count with a live process behind them
-/// (otherwise a micro `>` bar would impersonate an agent — the same
-/// rule the merge uses). Hook `working` is never demoted here:
-/// `turn_start` means the user prompted, while `agent_end` can fire
-/// early. Manual pins are never promoted (the caller checks source).
-///
-/// Working rows take the screen's phase as the summary (what the agent
-/// is doing); attention rows take the matched line itself (the prompt,
-/// error, or quota text the operator must read). A promotion clears
-/// `stuck_base`: fresh evidence overrides a latched trip.
-///
-/// `proc_agent` is the live process tree's agent name for this pane
-/// (None = no agent process); it confirms anonymous screen hits.
-///
-/// Test seam: the poller calls this from the hook branch with the live
-/// hit and process evidence.
-///
+/// An actual question is more useful than a generic lifecycle hook.
 pub(crate) fn hook_question_summary<'a>(
     rec: &AgentRecord,
     screen_hit: Option<&'a ScreenHit>,
@@ -724,6 +700,34 @@ pub(crate) fn hook_loop_summary<'a>(
     Some(hit.summary.as_str())
 }
 
+/// A screen-derived wait must be re-evaluated on every poll. Do not
+/// copy it into a hook record: the hook's freshness window would then
+/// keep an obsolete timer or quota warning alive after recovery.
+pub(crate) fn live_wait_supersedes_hook(
+    rec: &AgentRecord,
+    hit: Option<&ScreenHit>,
+    proc_agent: Option<&str>,
+) -> bool {
+    use AgentState::{Done, Error, Idle, Limited, Looping, Retrying, Scheduled, Waiting, Working};
+    let Some(hit) = hit.filter(|hit| {
+        let owner = hit.agent.as_deref().or(proc_agent);
+        owner.is_some_and(|a| a.eq_ignore_ascii_case(&rec.agent))
+    }) else {
+        return false;
+    };
+    rec.source == Source::Hook
+        && matches!(
+            (rec.stuck_base.unwrap_or(rec.state), hit.state),
+            (Idle, Limited)
+                | (Idle | Working | Scheduled | Retrying, Scheduled)
+                | (Idle | Working | Limited | Scheduled | Retrying, Retrying)
+                | (Limited | Scheduled | Retrying, Working | Waiting | Error | Looping | Done)
+        )
+}
+
+/// Live work can outlast `agent_end` (e.g. a detached audit worker).
+/// An anonymous screen must have a matching process behind it. Manual
+/// pins are exempt; the caller only promotes hook-owned rows here.
 pub(crate) fn hook_idle_promotion(
     rec: &AgentRecord,
     screen_hit: Option<&ScreenHit>,
@@ -741,11 +745,7 @@ pub(crate) fn hook_idle_promotion(
     // while its scrollback shows the same failure ten times.
     if !matches!(
         hit.state,
-        AgentState::Working
-            | AgentState::Waiting
-            | AgentState::Error
-            | AgentState::Limited
-            | AgentState::Looping
+        AgentState::Working | AgentState::Waiting | AgentState::Error | AgentState::Looping
     ) {
         return None;
     }
@@ -828,9 +828,9 @@ pub(crate) fn merge_record(
 
 /// Merge one poll's evidence into a record. Identity priority: process tree
 /// beats screen guess (a `pi` binary is a fact; screen text is a hint).
-/// State priority: screen waiting/error/limited/done beats everything here (fresh hooks
-/// never reach this function); a live agent with an unreadable screen is
-/// working; a working agent with a long-still CPU sum is stuck. Anonymous
+/// State is inferred independently: a real screen verdict or an owned
+/// foreground editor can establish state; process presence alone cannot.
+/// A known working agent with a long-still CPU sum can be stuck. Anonymous
 /// screen states (patterns, no name) only survive paired with a process
 /// hit — otherwise a micro `>` bar would impersonate an agent. Returns
 /// None when nothing claims the pane.
@@ -852,27 +852,25 @@ pub(crate) fn merge_record_owned(
     waiting_idle_secs: u64,
     done_idle_secs: u64,
 ) -> Option<AgentRecord> {
-    use AgentState::{Done, Error, Idle, Limited, Looping, Waiting, Working};
+    use AgentState::{Done, Idle, Unknown, Waiting, Working};
+    let screen = screen.filter(|hit| {
+        proc_hit.is_none_or(|(agent, _, _)| {
+            hit.agent.as_deref().is_none_or(|name| name.eq_ignore_ascii_case(agent))
+        })
+    });
     let (agent, state, source) = match (proc_hit, screen.as_ref()) {
-        // A done screen beats a live process: finished agents keep their
-        // REPL open. (Stale banners can't pin this: freshest-line-wins
-        // means live footer chrome below them classifies first.)
-        (Some((pa, _, _)), Some(hit))
-            if hit.state == Waiting
-                || hit.state == Error
-                || hit.state == Limited
-                || hit.state == Looping
-                || hit.state == Idle
-                || hit.state == Done =>
-        {
-            (pa.to_string(), hit.state, Source::Proc)
+        (Some((pa, _, _)), hit) => {
+            let state = hit.map_or(Unknown, |h| h.state);
+            // Only an editor in the agent's own process tree can block it.
+            let state = if matches!(state, Unknown | Working)
+                && is_editor_command(&pane.command) && has_editor
+            {
+                Waiting
+            } else {
+                state
+            };
+            (pa.to_string(), state, Source::Proc)
         }
-        // Agent summoned $EDITOR: the foreground program awaits keystrokes —
-        // but only its own editor, never a sibling's.
-        (Some((pa, _, _)), _) if is_editor_command(&pane.command) && has_editor => {
-            (pa.to_string(), Waiting, Source::Proc)
-        }
-        (Some((pa, _, _)), _) => (pa.to_string(), Working, Source::Proc),
         (None, Some(hit)) => {
             let sa = hit.agent.as_ref()?;
             (sa.clone(), hit.state, Source::Screen)
@@ -899,8 +897,9 @@ pub(crate) fn merge_record_owned(
     // Looping rows show the line that is repeating. Refreshed
     // every poll; the clock above still decides notifications. Working
     // rows stay summary-free: spinner text is noise, not information.
-    if matches!(state, Waiting | Error | Limited | Looping | Idle | Done)
+    if state != Working
         && let Some(hit) = screen.as_ref()
+        && hit.state == state
         && !hit.summary.is_empty()
     {
         summary = hit.summary.clone();
@@ -916,8 +915,14 @@ pub(crate) fn merge_record_owned(
             .and_then(|hit| hit.phase.clone())
             .unwrap_or_default();
     }
+    // A new work verdict cannot inherit the CPU/screen stillness of an
+    // unclassified or scheduled pane. Those clocks do not measure a hang.
+    let newly_observed_work = state == Working && carried.is_some_and(|old| {
+        !matches!(old.state, Working | Idle | AgentState::Stuck)
+    });
     let (ticks, still, astart) = match proc_hit {
         Some((pa, t, s)) => carried
+            .filter(|_| !newly_observed_work)
             .map(|o| {
                 let (ti, st) = track_cpu(o, pa, t, s, now);
                 (ti, st, s)
@@ -935,6 +940,7 @@ pub(crate) fn merge_record_owned(
     // "not tracked yet" (first poll), which the gate treats as
     // recently-active so a real hang is caught on the first tick.
     let quiet_for = carried
+        .filter(|_| !newly_observed_work)
         .map(|o| o.quiet_since)
         .filter(|q| *q > 0)
         .map(|q| now.saturating_sub(q))
@@ -1403,6 +1409,11 @@ pub(crate) fn poll_sync_with(
         if let Some(rec) = old
             && matches!(rec.source, Source::Hook | Source::Manual)
             && !replaced_by_live_agent
+            && !live_wait_supersedes_hook(
+                rec,
+                screen_hit.as_ref(),
+                proc_hit.as_ref().map(|h| h.agent.as_str()),
+            )
         {
             let mut r = rec.clone();
             if r.source == Source::Hook
@@ -1416,10 +1427,10 @@ pub(crate) fn poll_sync_with(
             // A hook `idle` is defeasible: pi's `agent_end` fires when
             // the main turn ends, but retry loops, detached audit
             // workers, and background subagents keep going after it
-            // (the screen keeps showing a Working spinner, a Retrying
-            // countdown, or RUNNING audit rows). If the live screen
-            // proves same-agent work — or a needs-you verdict — the
-            // hook's verdict is stale and the screen wins. Manual pins
+            // (the screen keeps showing a Working spinner or RUNNING
+            // audit rows). Same-agent work or a needs-you verdict wins
+            // over the end of a turn. Timer and quota verdicts bypass
+            // this carry path so they don't become latched hook state. Manual pins
             // are exempt: a human named that agent precisely because
             // detection missed it.
             //

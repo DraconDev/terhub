@@ -345,7 +345,7 @@ fn state_rank_of(state: crate::agent::AgentState) -> u8 {
         AgentState::Paused => 4,
         AgentState::Working => 5,
         AgentState::Done => 6,
-        AgentState::Idle => 7,
+        AgentState::Idle | AgentState::Scheduled | AgentState::Retrying => 7,
         AgentState::Unknown => 8,
     }
 }
@@ -968,7 +968,7 @@ impl App {
                     crate::proc::parked_in_tty_read(tab.pid),
                 );
                 let (state, summary, source) = match classified {
-                    Some(h) => {
+                    Some(h) if h.agent.as_ref().is_none_or(|name| name.eq_ignore_ascii_case(&hit.agent)) => {
                         // A working row shows the agent's published phase,
                         // the same way the daemon shows it — the spinner's
                         // ticker is noise, not information.
@@ -979,12 +979,12 @@ impl App {
                         };
                         (h.state, summary, Source::Screen)
                     }
-                    None if editor_wait => (
+                    _ if editor_wait => (
                         crate::agent::AgentState::Waiting,
                         "editor in foreground".to_string(),
                         Source::Proc,
                     ),
-                    None => (
+                    _ => (
                         crate::agent::AgentState::Unknown,
                         String::new(),
                         Source::Proc,

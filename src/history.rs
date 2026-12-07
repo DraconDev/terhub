@@ -1105,7 +1105,7 @@ pub fn stats(spans: &[Span], since: Option<u64>, group: GroupBy) -> Vec<StatsRow
             AgentState::Done => row.done += dur,
             // A paused agent is deliberate, not an error and not work:
             // the time counts as idle, because nothing was burning.
-            AgentState::Paused => row.idle += dur,
+            AgentState::Paused | AgentState::Scheduled | AgentState::Retrying => row.idle += dur,
             AgentState::Idle => row.idle += dur,
             AgentState::Unknown => {}
         }
@@ -1286,7 +1286,9 @@ fn state_style(state: AgentState) -> ratatui::style::Style {
             .add_modifier(Modifier::BOLD),
         AgentState::Working => Style::default().fg(Color::Green),
         // Paused: deliberately stopped — dim, like idle, never alarming.
-        AgentState::Paused => Style::default().fg(Color::DarkGray),
+        AgentState::Paused | AgentState::Scheduled | AgentState::Retrying => {
+            Style::default().fg(Color::DarkGray)
+        }
         AgentState::Idle => Style::default().fg(Color::DarkGray),
         AgentState::Unknown => Style::default().fg(Color::DarkGray),
     }

@@ -472,7 +472,7 @@ impl TryFrom<WireRequest> for Request {
 /// decision here instead of silently breaking every old client.
 pub fn legacy_state(state: AgentState) -> AgentState {
     match state {
-        AgentState::Paused => AgentState::Idle,
+        AgentState::Paused | AgentState::Scheduled | AgentState::Retrying => AgentState::Idle,
         // A loop needs the human, which the legacy vocabulary can
         // express: it outranks everything below it. `stuck` is the
         // closest legacy spelling of "busy but not progressing"

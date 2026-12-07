@@ -150,12 +150,26 @@ fn blocking_failed() -> axum::response::Response {
         .into_response()
 }
 
+#[derive(serde::Serialize)]
+struct DashboardStatus {
+    #[serde(flatten)]
+    snapshot: crate::daemon::Snapshot,
+    attention_count: usize,
+}
+
+impl From<crate::daemon::Snapshot> for DashboardStatus {
+    fn from(snapshot: crate::daemon::Snapshot) -> Self {
+        let attention_count = snapshot.agents.iter().filter(|a| a.state.needs_attention()).count();
+        Self { snapshot, attention_count }
+    }
+}
+
 async fn api_status() -> impl IntoResponse {
     // Daemon IPC blocks up to its deadline: off the workers.
     let snap =
         tokio::task::spawn_blocking(|| crate::daemon::fetch_snapshot(Duration::from_secs(2))).await;
     match snap {
-        Ok(Ok(s)) => ok_json(&s),
+        Ok(Ok(s)) => ok_json(&DashboardStatus::from(s)),
         Ok(Err(e)) => daemon_unusable(&e.message()).into_response(),
         Err(_) => blocking_failed(),
     }
@@ -365,12 +379,13 @@ td { padding: 3px 6px; border-top: 1px solid #21262d; cursor: pointer; }
 tr.sel td { background: #1c3a4a; }
 tr:hover td { background: #1c2a3a; }
 .waiting, .error, .stuck, .limited { color: #ff7b72; font-weight: bold; }
+.looping { color: #d2a8ff; font-weight: bold; }
 /* A specific operator question is attention-worthy, but distinct from a wall/error. */
 .question { color: #58a6ff; font-weight: bold; }
 .working { color: #3fb950; }
 .done { color: #56d364; font-weight: bold; }
 /* Paused: deliberately frozen — dim, like idle. Never alarming. */
-.idle, .unknown, .paused { color: #8b949e; }
+.idle, .unknown, .paused, .scheduled, .retrying { color: #8b949e; }
 pre.cap { background: #0d1117; border: 1px solid #30363d; border-radius: 4px; padding: 8px;
   height: 220px; overflow: auto; white-space: pre-wrap; font-size: 12px; }
 textarea { width: 100%; height: 54px; background: #0d1117; color: #e6edf3;
@@ -413,14 +428,9 @@ async function refresh() {
     const st = await jget("/api/status");
     document.getElementById("daemon").textContent = "daemon ok";
     const ag = st.agents || [];
-    // "Needs you" is the same set the TUI, the tray and the CLI count:
-    // waiting, error, stuck, limited. A paused pane is deliberately
-    // frozen, so it is never one of them.
-    const needy = ag.filter(a => ["waiting", "error", "stuck", "limited"].includes(a.state)).length;
-    document.getElementById("counts").textContent = ag.length + " agents · " + needy + " need you";
+    document.getElementById("counts").textContent = ag.length + " agents · " + st.attention_count + " need you";
     // The wire name is `limited`; the table says `quota`, like the TUI
-    // and the CLI. The class stays the wire name so the red styling and
-    // the needy count above keep matching.
+    // and the CLI. Its style still uses the wire name.
     const isQuestion = (s, summary) => {
       const text = (summary || "").trim();
       return s === "waiting" && (/\?\s*[\"'”’)]*\s*$/.test(text)

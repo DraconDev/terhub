@@ -797,6 +797,8 @@ fn selector_segments(
             | AgentState::Error
             | AgentState::Limited
             | AgentState::Working
+            | AgentState::Scheduled
+            | AgentState::Retrying
             | AgentState::Paused,
         ) => worst,
         _ => None,
@@ -997,7 +999,7 @@ fn state_style(state: crate::agent::AgentState, pal: &Palette) -> Style {
         AgentState::Working => Style::default().fg(Color::Green),
         // Paused: deliberately stopped — dim, like idle. It must not
         // read as alarming: nothing is wrong, the user did it.
-        AgentState::Paused => pal.dim,
+        AgentState::Paused | AgentState::Scheduled | AgentState::Retrying => pal.dim,
         AgentState::Idle | AgentState::Unknown => pal.dim,
     }
 }
@@ -1547,7 +1549,7 @@ fn render_table(
         Constraint::Percentage(13),
         Constraint::Percentage(8),
         Constraint::Length(12),
-        Constraint::Length(8),
+        Constraint::Length(9),
         Constraint::Length(4),
         Constraint::Length(6),
         Constraint::Length(6),
