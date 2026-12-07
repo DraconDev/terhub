@@ -24,9 +24,12 @@ pub enum AgentState {
     /// Working, but the agent's process tree has burned no CPU for
     /// STUCK_SECS: hung, not busy.
     Stuck,
-    /// Usage/quota wall hit: the agent is paused until reset, not broken.
-    /// Quota language is telemetry about limits, never a crash report.
+    /// A quota wall without evidence that the agent will recover on its own.
     Limited,
+    /// Between scheduled turns. A published wake is not a stuck repeat.
+    Scheduled,
+    /// A quota wall with positive evidence that the agent will retry on its own.
+    Retrying,
     /// The agent's process tree is stopped (`SIGSTOP`) — deliberately
     /// frozen, by terhub's own `z` or by anyone else. Distinct from
     /// `Stuck`: a stopped process burns no CPU, so without this state
@@ -75,6 +78,8 @@ impl AgentState {
             "done" | "finished" | "complete" | "completed" => Some(AgentState::Done),
             "stuck" | "hung" => Some(AgentState::Stuck),
             "limited" | "limit" | "quota" | "capped" => Some(AgentState::Limited),
+            "scheduled" => Some(AgentState::Scheduled),
+            "retrying" => Some(AgentState::Retrying),
             "paused" | "stopped" | "frozen" | "suspended" => Some(AgentState::Paused),
             "looping" | "repeating" | "repeat" => Some(AgentState::Looping),
             "unknown" => Some(AgentState::Unknown),
@@ -97,6 +102,8 @@ impl AgentState {
             AgentState::Done => "done",
             AgentState::Stuck => "stuck",
             AgentState::Limited => "limited",
+            AgentState::Scheduled => "scheduled",
+            AgentState::Retrying => "retrying",
             AgentState::Paused => "paused",
             AgentState::Looping => "looping",
         }
@@ -106,10 +113,8 @@ impl AgentState {
     ///
     /// `limited` shows as **quota**: the state means "the agent hit a
     /// usage wall and is waiting the limit out", and `quota` says
-    /// that in one word. `limited` on its own reads like a priority
-    /// ("this one is less important") rather than a wall, and the
-    /// whole point of the state is that the row is *not* asking the
-    /// operator for anything.
+    /// that in one word. When the agent publishes an automatic retry,
+    /// `Retrying` makes clear that no operator action is needed.
     ///
     /// The wire keeps `limited` (see the serde spelling), so an older
     /// TUI, MCP client or remote `terhub` still decodes a snapshot
@@ -437,6 +442,8 @@ pub fn turn_ended(from: AgentState, to: AgentState) -> bool {
             AgentState::Waiting
                 | AgentState::Error
                 | AgentState::Limited
+                | AgentState::Scheduled
+                | AgentState::Retrying
                 | AgentState::Looping
                 | AgentState::Idle
                 | AgentState::Done
@@ -701,13 +708,14 @@ impl CompiledManifest {
         // The freshest quota wall in the tail, and the freshest waiting
         // hit that actually said something (a bare input box says
         // nothing — see `is_prompt_chrome`).
-        let mut limited_at = None;
+        let mut quota_at = None;
         let mut asked_at = None;
         // The freshest busy line (a running goal, a live background task)
         // and the freshest phase line (the agent saying what it is up to).
         let mut busy = None;
         let mut phase = None;
         let mut loop_status = None;
+        let mut retry_status = None;
         for (i, line) in tail.iter().enumerate() {
             // A busy line is working evidence: the agent is still doing
             // something on its own, even if its own turn has ended. A
@@ -731,9 +739,36 @@ impl CompiledManifest {
             // A need marker only counts inside the fresh window (see
             // `fresh_from`): a deep tail must not turn old scrollback
             // into a red row.
-            if fresh && self.limited.iter().any(|r| r.is_match(line)) && is_quota_wall(line) {
+            let quota_wall = fresh && self.limited.iter().any(|r| r.is_match(line)) && is_quota_wall(line);
+            // Only pair a live retry banner with a quota wall that is still the
+            // current verdict. A newer real input prompt, error or active turn
+            // ends the association; a bare composer does not.
+            let auto_retry = if i < loop_from {
+                None
+            } else if quota_wall {
+                explicit_quota_retry(line)
+            } else if self.agent.eq_ignore_ascii_case("pi")
+                && quota_at.is_some_and(|(_, q)| q >= loop_from)
+                && match hit {
+                    Some((AgentState::Limited | AgentState::Retrying, _)) => true,
+                    Some((AgentState::Waiting, wi)) => {
+                        is_prompt_chrome(tail[wi]) && asked_at.is_none_or(|a| a < wi)
+                    }
+                    _ => false,
+                }
+            {
+                pi_retry_countdown(line)
+            } else {
+                None
+            };
+            if let Some(clock) = auto_retry {
+                hit = Some((AgentState::Retrying, i));
+                quota_at = hit;
+                retry_status = Some(clock);
+                need = true;
+            } else if quota_wall {
                 hit = Some((AgentState::Limited, i));
-                limited_at = Some(i);
+                quota_at = hit;
                 need = true;
             } else if fresh && self.error.iter().any(|r| r.is_match(line)) {
                 hit = Some((AgentState::Error, i));
@@ -781,7 +816,7 @@ impl CompiledManifest {
         //   - and no work may have happened below the wall (a live
         //     task under it means the agent moved on, and the wall is
         //     history).
-        if let Some(li) = limited_at
+        if let Some((quota_state, li)) = quota_at
             && let Some((AgentState::Waiting, wi)) = hit
             && wi > li
             && is_prompt_chrome(tail[wi])
@@ -789,7 +824,7 @@ impl CompiledManifest {
             && work.is_none_or(|w| w <= li)
             && busy.is_none_or(|b| b <= li)
         {
-            hit = Some((AgentState::Limited, li));
+            hit = Some((quota_state, li));
         }
         // A vetoed prompt is an input box under a live task, not a plea:
         // fall back to the freshest working line, or no verdict at all
@@ -848,6 +883,9 @@ impl CompiledManifest {
         }
         let verdict = hit.map(|(state, i)| {
             let mut line = tail[i];
+            if state == AgentState::Retrying && let Some(clock) = retry_status {
+                return (state, screen_summary_line(&format!("quota · {clock}")), None);
+            }
             // A blocking questionnaire is still the canonical `waiting`
             // state on the wire, but when we can see the actual prompt,
             // show that question in Summary. The `question` display tag
@@ -892,12 +930,13 @@ impl CompiledManifest {
             && !verdict.as_ref().is_some_and(|(state, _, _)| {
                 matches!(
                     state,
-                    AgentState::Waiting | AgentState::Limited | AgentState::Error
+                    AgentState::Working | AgentState::Waiting | AgentState::Limited
+                        | AgentState::Retrying | AgentState::Error
                 )
             })
         {
             return Some((
-                AgentState::Looping,
+                AgentState::Scheduled,
                 countdown.to_string(),
                 phase.map(|pi| screen_summary_line(tail[pi])),
             ));
@@ -919,7 +958,7 @@ impl CompiledManifest {
         // operator sees *what* is repeating.
         if let Some(repeating) = repeated_content(screen, visible) {
             let strong = verdict.as_ref().is_some_and(|(state, summary, _)| {
-                matches!(state, AgentState::Limited)
+                matches!(state, AgentState::Limited | AgentState::Retrying)
                     || state.display_label_for(summary) == "question"
             });
             if !strong {
@@ -1648,6 +1687,31 @@ fn vibe_loop_countdown(line: &str) -> Option<&str> {
             .unwrap()
     });
     COUNTDOWN.captures(line)?.get(1).map(|m| m.as_str())
+}
+
+/// An affirmative retry clause on the wall itself, not reset advice such as
+/// "try again in …", "retry after …", or a quoted Retry-After header.
+fn explicit_quota_retry(line: &str) -> Option<&str> {
+    static CLOCK: std::sync::LazyLock<Regex> = std::sync::LazyLock::new(|| {
+        Regex::new(concat!(
+            r"(?i)(?:^|[.!;]\s+| · )\s*((?:automatically retrying|(?:we )?will retry automatically|auto-retry(?: scheduled)?) in ",
+            r"[0-9]+(?:\s*(?:days?|hours?|minutes?|seconds?|hrs?|mins?|secs?|[dhms]))(?:\s*[0-9]+[dhms])*)(?:\s*$|[.!;]| · )"
+        )).unwrap()
+    });
+    CLOCK.captures(line)?.get(1).map(|m| m.as_str())
+}
+
+/// Positive retry evidence from Pi's own UI, paired with a visible quota wall
+/// by the caller. Prose mentioning these strings is not a live status rail.
+fn pi_retry_countdown(line: &str) -> Option<&str> {
+    static BANNER: std::sync::LazyLock<Regex> = std::sync::LazyLock::new(|| {
+        Regex::new(concat!(
+            r"^\s*(?:──\s+(?:[⠀-⣿]\s+)?(Retrying \([0-9]+/[0-9]+\) in [0-9]+s)(?:…|\.\.\.)?(?:\s*──)?\s*$",
+            r"|glla: (?:⏸ |⏳ auto-retrying · )(auto-retry in [0-9]+[dhms](?:\s*[0-9]+[dhms])*)(?:\s*$| · ))"
+        )).unwrap()
+    });
+    let captures = BANNER.captures(line)?;
+    captures.get(1).or_else(|| captures.get(2)).map(|m| m.as_str())
 }
 
 /// Collapse a run of digits to `#`, so `Retrying (3/15) in 60s` and
