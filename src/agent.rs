@@ -728,7 +728,8 @@ impl CompiledManifest {
                 phase = Some(i);
             }
             let fresh = i >= fresh_from;
-            if i >= loop_from && self.agent.eq_ignore_ascii_case("vibe")
+            if i >= loop_from
+                && self.agent.eq_ignore_ascii_case("vibe")
                 && let Some(clock) = vibe_loop_countdown(line)
             {
                 loop_status = Some((i, clock));
@@ -736,7 +737,8 @@ impl CompiledManifest {
             let pi_retry = (i >= loop_from && self.agent.eq_ignore_ascii_case("pi"))
                 .then(|| pi_retry_countdown(line))
                 .flatten();
-            let quota_wall = fresh && self.limited.iter().any(|r| r.is_match(line)) && is_quota_wall(line);
+            let quota_wall =
+                fresh && self.limited.iter().any(|r| r.is_match(line)) && is_quota_wall(line);
             let prompt_open = matches!(hit, Some((AgentState::Waiting, _)))
                 && asked_at.is_some_and(|a| quota_at.is_none_or(|(_, q)| a >= q));
             let is_work = (self.working.iter().any(|r| r.is_match(line)) || is_busy)
@@ -751,7 +753,15 @@ impl CompiledManifest {
                 !prompt_open
                     && (quota_wall
                         || (quota_at.is_some_and(|(_, q)| q >= loop_from)
-                            && matches!(hit, Some((AgentState::Limited | AgentState::Retrying | AgentState::Waiting, _)))))
+                            && matches!(
+                                hit,
+                                Some((
+                                    AgentState::Limited
+                                        | AgentState::Retrying
+                                        | AgentState::Waiting,
+                                    _
+                                ))
+                            )))
             });
             // Need markers only count inside the fresh window.
             if let Some(clock) = auto_retry {
@@ -876,8 +886,14 @@ impl CompiledManifest {
         }
         let verdict = hit.map(|(state, i)| {
             let mut line = tail[i];
-            if state == AgentState::Retrying && let Some(clock) = retry_status {
-                return (state, screen_summary_line(&format!("quota · {clock}")), None);
+            if state == AgentState::Retrying
+                && let Some(clock) = retry_status
+            {
+                return (
+                    state,
+                    screen_summary_line(&format!("quota · {clock}")),
+                    None,
+                );
             }
             // A blocking questionnaire is still the canonical `waiting`
             // state on the wire, but when we can see the actual prompt,
@@ -923,7 +939,9 @@ impl CompiledManifest {
         // It describes the pane only when neither is taking precedence.
         let scheduled = loop_status.filter(|_| {
             !verdict.as_ref().is_some_and(|(state, _, _)| {
-                *state == AgentState::Working || state.needs_attention() || *state == AgentState::Retrying
+                *state == AgentState::Working
+                    || state.needs_attention()
+                    || *state == AgentState::Retrying
             })
         });
         // One state is not a line: repetition is a property of the
@@ -1689,7 +1707,10 @@ fn pi_retry_countdown(line: &str) -> Option<&str> {
         )).unwrap()
     });
     let captures = BANNER.captures(line)?;
-    captures.get(1).or_else(|| captures.get(2)).map(|m| m.as_str())
+    captures
+        .get(1)
+        .or_else(|| captures.get(2))
+        .map(|m| m.as_str())
 }
 
 /// Collapse a run of digits to `#`, so `Retrying (3/15) in 60s` and

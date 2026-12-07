@@ -721,7 +721,10 @@ pub(crate) fn live_wait_supersedes_hook(
             (Idle, Limited)
                 | (Idle | Working | Scheduled | Retrying, Scheduled)
                 | (Idle | Working | Limited | Scheduled | Retrying, Retrying)
-                | (Limited | Scheduled | Retrying, Working | Waiting | Error | Looping | Done)
+                | (
+                    Limited | Scheduled | Retrying,
+                    Working | Waiting | Error | Looping | Done
+                )
         )
 }
 
@@ -861,7 +864,8 @@ pub(crate) fn merge_record_owned(
             );
             // Only an editor in the agent's own process tree can block it.
             let state = if matches!(state, Unknown | Working)
-                && is_editor_command(&pane.command) && has_editor
+                && is_editor_command(&pane.command)
+                && has_editor
             {
                 Waiting
             } else {
@@ -915,9 +919,8 @@ pub(crate) fn merge_record_owned(
     }
     // A new work verdict cannot inherit the CPU/screen stillness of an
     // unclassified or scheduled pane. Those clocks do not measure a hang.
-    let newly_observed_work = state == Working && carried.is_some_and(|old| {
-        !matches!(old.state, Working | Idle | AgentState::Stuck)
-    });
+    let newly_observed_work = state == Working
+        && carried.is_some_and(|old| !matches!(old.state, Working | Idle | AgentState::Stuck));
     let (ticks, still, astart) = match proc_hit {
         Some((pa, t, s)) => carried
             .filter(|_| !newly_observed_work)

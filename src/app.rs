@@ -968,7 +968,11 @@ impl App {
                     crate::proc::parked_in_tty_read(tab.pid),
                 );
                 let (state, summary, source) = match classified {
-                    Some(h) if h.agent.as_ref().is_none_or(|name| name.eq_ignore_ascii_case(&hit.agent)) => {
+                    Some(h)
+                        if h.agent
+                            .as_ref()
+                            .is_none_or(|name| name.eq_ignore_ascii_case(&hit.agent)) =>
+                    {
                         // A working row shows the agent's published phase,
                         // the same way the daemon shows it — the spinner's
                         // ticker is noise, not information.

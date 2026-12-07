@@ -159,8 +159,15 @@ struct DashboardStatus {
 
 impl From<crate::daemon::Snapshot> for DashboardStatus {
     fn from(snapshot: crate::daemon::Snapshot) -> Self {
-        let attention_count = snapshot.agents.iter().filter(|a| a.state.needs_attention()).count();
-        Self { snapshot, attention_count }
+        let attention_count = snapshot
+            .agents
+            .iter()
+            .filter(|a| a.state.needs_attention())
+            .count();
+        Self {
+            snapshot,
+            attention_count,
+        }
     }
 }
 
