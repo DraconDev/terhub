@@ -705,9 +705,8 @@ impl CompiledManifest {
         let mut work = None;
         let mut need = false;
         let mut fallback = None;
-        // The freshest quota wall in the tail, and the freshest waiting
-        // hit that actually said something (a bare input box says
-        // nothing — see `is_prompt_chrome`).
+        // The freshest quota verdict (wall or retry), and the freshest
+        // real input prompt (a bare composer does not count).
         let mut quota_at = None;
         let mut asked_at = None;
         // The freshest busy line (a running goal, a live background task)
@@ -729,8 +728,10 @@ impl CompiledManifest {
                 phase = Some(i);
             }
             let fresh = i >= fresh_from;
-            if i >= loop_from && self.agent.eq_ignore_ascii_case("vibe") {
-                loop_status = vibe_loop_countdown(line).or(loop_status);
+            if i >= loop_from && self.agent.eq_ignore_ascii_case("vibe")
+                && let Some(clock) = vibe_loop_countdown(line)
+            {
+                loop_status = Some((i, clock));
             }
             let pi_retry = (i >= loop_from && self.agent.eq_ignore_ascii_case("pi"))
                 .then(|| pi_retry_countdown(line))
@@ -918,21 +919,13 @@ impl CompiledManifest {
             let phase = phase.map(|pi| screen_summary_line(tail[pi]));
             (state, screen_summary_line(line), phase)
         });
-        if let Some(countdown) = loop_status
-            && !verdict.as_ref().is_some_and(|(state, _, _)| {
-                matches!(
-                    state,
-                    AgentState::Working | AgentState::Waiting | AgentState::Limited
-                        | AgentState::Retrying | AgentState::Error
-                )
+        // The schedule can coexist with a running task or a real prompt.
+        // It describes the pane only when neither is taking precedence.
+        let scheduled = loop_status.filter(|_| {
+            !verdict.as_ref().is_some_and(|(state, _, _)| {
+                *state == AgentState::Working || state.needs_attention() || *state == AgentState::Retrying
             })
-        {
-            return Some((
-                AgentState::Scheduled,
-                countdown.to_string(),
-                phase.map(|pi| screen_summary_line(tail[pi])),
-            ));
-        }
+        });
         // One state is not a line: repetition is a property of the
         // whole capture (the same error, the same command, over and
         // over — the scrollback's own evidence that the agent is
@@ -948,18 +941,23 @@ impl CompiledManifest {
         // nor a quota wall ("wait for the reset" is the more useful
         // verdict), and its own summary is the repeated line, so the
         // operator sees *what* is repeating.
-        if let Some(repeating) = repeated_content(screen, visible) {
-            let strong = verdict.as_ref().is_some_and(|(state, summary, _)| {
-                matches!(state, AgentState::Limited | AgentState::Retrying)
-                    || state.display_label_for(summary) == "question"
-            });
-            if !strong {
-                return Some((
-                    AgentState::Looping,
-                    format!("repeating: {}", screen_summary_line(&repeating)),
-                    verdict.map(|(_, _, phase)| phase).unwrap_or(None),
-                ));
-            }
+        let protected = verdict.as_ref().is_some_and(|(state, summary, _)| {
+            matches!(state, AgentState::Limited | AgentState::Retrying)
+                || (*state == AgentState::Waiting
+                    && (loop_status.is_some() || state.display_label_for(summary) == "question"))
+        });
+        // A live scheduled wake ends a previous repeat streak. Repetition
+        // needs newer evidence to count while the schedule is visible.
+        let after = scheduled.map_or(0, |(i, _)| tail_offset + i + 1);
+        if !protected && let Some(repeating) = repeated_content_from(screen, visible, after) {
+            return Some((
+                AgentState::Looping,
+                format!("repeating: {}", screen_summary_line(&repeating)),
+                verdict.and_then(|(_, _, phase)| phase),
+            ));
+        }
+        if let Some((_, countdown)) = scheduled {
+            return Some((AgentState::Scheduled, countdown.to_string(), None));
         }
         verdict
     }
@@ -1731,6 +1729,10 @@ fn digits_normalized(flat: &str) -> String {
 /// Returns the *display* form of the most repeated line (the
 /// freshest copy, so the operator reads the latest instance).
 pub fn repeated_content(screen: &str, visible: usize) -> Option<String> {
+    repeated_content_from(screen, visible, 0)
+}
+
+fn repeated_content_from(screen: &str, visible: usize, start: usize) -> Option<String> {
     use std::collections::HashMap;
     // Positions and freshest literal form for every normal form seen.
     // A candidate is judged by the one placed last on the screen, not
@@ -1747,7 +1749,7 @@ pub fn repeated_content(screen: &str, visible: usize) -> Option<String> {
         visible.min(total)
     };
     let boundary = total.saturating_sub(within / 2);
-    for (i, line) in screen.lines().enumerate() {
+    for (i, line) in screen.lines().enumerate().skip(start) {
         let flat: String = line.split_whitespace().collect::<Vec<_>>().join(" ");
         if flat.chars().count() < REPEAT_MIN_LEN || is_chrome_line(&flat) || !is_repeatable(&flat) {
             continue;
@@ -2237,6 +2239,11 @@ pub fn classify_screen_owned(
             let agent = flat
                 .contains(m.agent.to_lowercase().as_str())
                 .then(|| m.agent.clone());
+            // A timer can suppress attention, so require the producer's
+            // identity, not an unrelated manifest's pattern match.
+            if agent.is_none() && matches!(state, AgentState::Scheduled | AgentState::Retrying) {
+                continue;
+            }
             let hit = Some(ScreenHit {
                 agent,
                 state,
