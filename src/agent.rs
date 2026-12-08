@@ -734,15 +734,17 @@ impl CompiledManifest {
             {
                 loop_status = Some((i, clock));
             }
-            let pi_retry = (i >= loop_from && self.agent.eq_ignore_ascii_case("pi"))
+            let pi_retry = self.agent.eq_ignore_ascii_case("pi")
                 .then(|| pi_retry_countdown(line))
                 .flatten();
             let quota_wall =
                 fresh && self.limited.iter().any(|r| r.is_match(line)) && is_quota_wall(line);
             let prompt_open = matches!(hit, Some((AgentState::Waiting, _)))
                 && asked_at.is_some_and(|a| quota_at.is_none_or(|(_, q)| a >= q));
-            let is_work = (self.working.iter().any(|r| r.is_match(line)) || is_busy)
-                && !(pi_retry.is_some() && prompt_open);
+            let retry_is_visible = i >= loop_from && pi_retry.is_some();
+            let is_work = (retry_is_visible && !prompt_open)
+                || self.working.iter().any(|r| r.is_match(line))
+                || is_busy;
             if is_work {
                 work = Some(i);
             }
@@ -750,7 +752,8 @@ impl CompiledManifest {
             // wall. A provider's reset hint is not evidence of a local timer.
             // A newer prompt, error or active turn ends this association.
             let auto_retry = pi_retry.filter(|_| {
-                !prompt_open
+                retry_is_visible
+                    && !prompt_open
                     && (quota_wall
                         || (quota_at.is_some_and(|(_, q)| q >= loop_from)
                             && matches!(
@@ -773,6 +776,11 @@ impl CompiledManifest {
                 hit = Some((AgentState::Limited, i));
                 quota_at = hit;
                 need = true;
+            } else if pi_retry.is_some() {
+                if is_work {
+                    hit = Some((AgentState::Working, i));
+                    phase = Some(i);
+                }
             } else if fresh && self.error.iter().any(|r| r.is_match(line)) {
                 hit = Some((AgentState::Error, i));
                 need = true;
@@ -1336,9 +1344,6 @@ pub fn builtin_manifests() -> Vec<Manifest> {
             working: vec![
                 // Live spinner bar (`── ⠦ Working ──`).
                 "──.*Working".to_string(),
-                // Automatic retry loop after a quota failure
-                // (`── ⠸ Retrying (11/15) in 59s...`).
-                "Retrying \\(\\d+/\\d+\\)".to_string(),
                 // Detached GLLA audit worker still grinding after the
                 // main turn ended (`Audit running · thinking…`).
                 "Audit running".to_string(),
@@ -1396,7 +1401,6 @@ pub fn builtin_manifests() -> Vec<Manifest> {
             // above, so the summary can never ride stale scrollback.
             phase: vec![
                 "──.*Working".to_string(),
-                "Retrying \\(\\d+/\\d+\\)".to_string(),
                 "Audit running".to_string(),
                 "async subagent.*running".to_string(),
                 "· RUNNING ·".to_string(),
@@ -1702,14 +1706,16 @@ fn vibe_loop_countdown(line: &str) -> Option<&str> {
 fn pi_retry_countdown(line: &str) -> Option<&str> {
     static BANNER: std::sync::LazyLock<Regex> = std::sync::LazyLock::new(|| {
         Regex::new(concat!(
-            r"^\s*(?:──\s+(?:[⠀-⣿]\s+)?(Retrying \([0-9]+/[0-9]+\) in [0-9]+s)(?:…|\.\.\.)?(?:\s*──)?\s*$",
-            r"|glla: (?:⏸ |⏳ auto-retrying · )(auto-retry in [0-9]+[dhms](?:\s*[0-9]+[dhms])*)(?:\s*$| · ))"
+            r"^\s*(?:(?:──\s+(?:[⠀-⣿]\s+)?|[⠀-⣿]\s+)(Retrying \([0-9]+/[0-9]+\) in [0-9]+s)(?:…|\.\.\.)?(?: \([^()]+ to cancel\))?(?:\s+─.*)?\s*$",
+            r"|glla: (?:⏸ |⏳ auto-retrying · )(auto-retry in [0-9]+[dhms](?:\s*[0-9]+[dhms])*)(?:\s*$| · )",
+            r"|glla: ⏳ main-model recovery — (automatic retry scheduled(?: · attempt [1-9][0-9]*)?(?: · next probe [^·]+?)?) · no action needed(?:\s*$| · ))"
         )).unwrap()
     });
     let captures = BANNER.captures(line)?;
     captures
         .get(1)
         .or_else(|| captures.get(2))
+        .or_else(|| captures.get(3))
         .map(|m| m.as_str())
 }
 
@@ -5026,8 +5032,8 @@ esc to cancel  Gemini 3.8 Flash · high · 1 task(s) · /tasks
             classify_screen(&m, "pi", screen, false, false).expect("pi retry loop must classify");
         assert_eq!(
             got.state,
-            AgentState::Working,
-            "a retry countdown is work in flight, not idleness: {got:?}"
+            AgentState::Retrying,
+            "a live retry countdown after a quota wall is not active work: {got:?}"
         );
         // Detached audit worker outliving the main turn.
         let screen = "● list item · auditing · RUNNING · age 6h 49m\n├─ Audit running · thinking… · detached worker\n│ last action: read → background.ts · 10s ago\n● Chrome Bridge (indefinite)\n";
