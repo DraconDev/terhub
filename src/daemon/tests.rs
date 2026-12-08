@@ -2661,12 +2661,22 @@ fn state_accuracy_process_identity_is_not_activity() {
     assert_eq!(unknown.source, Source::Proc);
     assert_eq!(unknown.state, AgentState::Unknown);
     let quiet = merge(Some(&unknown), None, now + STUCK_SECS + QUIET_IDLE_SECS);
-    assert_eq!(quiet.state, AgentState::Unknown, "liveness and elapsed time prove neither work nor a hang");
+    assert_eq!(
+        quiet.state,
+        AgentState::Unknown,
+        "liveness and elapsed time prove neither work nor a hang"
+    );
     let active = merge(Some(&quiet), pi_working_screen(), quiet.updated_at + 1);
     assert_eq!(active.state, AgentState::Working);
-    assert_eq!(active.cpu_still_since, active.updated_at, "new work does not inherit an unrelated stillness clock");
-    assert_eq!(merge(Some(&active), None, active.updated_at + 1).state, AgentState::Unknown,
-        "a previous proc-based work verdict cannot keep a lost signal alive");
+    assert_eq!(
+        active.cpu_still_since, active.updated_at,
+        "new work does not inherit an unrelated stillness clock"
+    );
+    assert_eq!(
+        merge(Some(&active), None, active.updated_at + 1).state,
+        AgentState::Unknown,
+        "a previous proc-based work verdict cannot keep a lost signal alive"
+    );
 }
 
 #[test]
@@ -3258,7 +3268,11 @@ fn a_resumed_agent_is_not_immediately_reported_as_stuck() {
         STUCK_SECS,
     )
     .expect("no record");
-    assert_eq!(rec.state, AgentState::Working, "work resumed without a false hang");
+    assert_eq!(
+        rec.state,
+        AgentState::Working,
+        "work resumed without a false hang"
+    );
 }
 
 #[test]
@@ -3477,7 +3491,11 @@ fn hook_idle_yields_to_live_screen_evidence() {
     );
     // Quota also overrides hook idle, but it must stay screen-derived.
     let hit = screen_hit(None, AgentState::Limited, "Error: 429 quota exceeded");
-    assert!(live_wait_supersedes_hook(&idle_hook, hit.as_ref(), Some("pi")));
+    assert!(live_wait_supersedes_hook(
+        &idle_hook,
+        hit.as_ref(),
+        Some("pi")
+    ));
     assert!(!live_wait_supersedes_hook(&idle_hook, hit.as_ref(), None));
     // No process behind an anonymous hit: no promotion (a micro `>`
     // bar must never impersonate an agent).
