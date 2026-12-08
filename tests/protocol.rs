@@ -81,6 +81,19 @@ fn mixed_builds_keep_working() {
         )
         .expect("register");
         assert!(resp.ok, "register rejected: {:?}", resp.error);
+        // The quiet states a newer daemon can publish must round-trip
+        // too: a scheduled wake is information, not a decode failure.
+        let resp = daemon::send_request(
+            &Request::Register {
+                pane: "%78".to_string(),
+                agent: "vibe".to_string(),
+                pid: 4243,
+                state: AgentState::Scheduled,
+            },
+            Duration::from_secs(2),
+        )
+        .expect("register scheduled");
+        assert!(resp.ok, "register rejected: {:?}", resp.error);
 
         let snap = daemon::fetch_snapshot(Duration::from_secs(2)).expect("snapshot");
         let pane = snap
@@ -92,6 +105,20 @@ fn mixed_builds_keep_working() {
             pane.state,
             AgentState::Paused,
             "a versioned client gets the true state"
+        );
+        let scheduled = snap
+            .agents
+            .iter()
+            .find(|a| a.pane == "%78")
+            .expect("registered scheduled pane is listed");
+        assert_eq!(
+            scheduled.state,
+            AgentState::Scheduled,
+            "a versioned client keeps the scheduled state"
+        );
+        assert!(
+            !scheduled.state.needs_attention(),
+            "a scheduled wake must not count as needing the operator"
         );
 
         // The daemon names its protocol version and its build, so a
@@ -147,6 +174,73 @@ fn mixed_builds_keep_working() {
         assert!(note.contains("make build"), "{note}");
         let build = daemon::build_note(&resp).expect("a build mismatch must be reported");
         assert!(build.contains("9.9.9+zzz"), "{build}");
+    }
+
+    // --- a versioned client reads every state, and attention from it ---
+    {
+        // One agent per state a newer daemon can publish. The client must
+        // decode each name and agree with the daemon about which ones need
+        // the operator: scheduled wakes and confirmed retries do not,
+        // quota walls and repeat loops still do.
+        let agents: Vec<String> = [
+            ("%1", "vibe", "scheduled", false),
+            ("%2", "pi", "retrying", false),
+            ("%3", "codex", "limited", true),
+            ("%4", "pi", "looping", true),
+        ]
+        .iter()
+        .map(|(pane, agent, state, _)| {
+            format!(
+                r#"{{"pane":"{pane}","agent":"{agent}","state":"{state}","source":"screen","summary":"s","updated_at":1,"state_since":1}}"#
+            )
+        })
+        .collect();
+        let payload = format!(
+            r#"{{"ok":true,"snapshot":{{"agents":[{}],"updated_at":2}},"proto":1}}"#,
+            agents.join(",")
+        );
+        let _fake = fake_daemon(&sandbox.runtime, &payload);
+        let snap = daemon::fetch_snapshot(Duration::from_secs(2)).expect("snapshot");
+        let got: Vec<(AgentState, bool)> = snap
+            .agents
+            .iter()
+            .map(|a| (a.state, a.state.needs_attention()))
+            .collect();
+        assert_eq!(
+            got,
+            vec![
+                (AgentState::Scheduled, false),
+                (AgentState::Retrying, false),
+                (AgentState::Limited, true),
+                (AgentState::Looping, true),
+            ],
+            "state/attention round trip"
+        );
+        // The legacy projection stays inside the old vocabulary, and
+        // never quiets a state the old client would act on.
+        let legacy: &[(&str, AgentState, AgentState, bool)] = &[
+            ("scheduled", AgentState::Scheduled, AgentState::Idle, false),
+            ("retrying", AgentState::Retrying, AgentState::Idle, false),
+            ("limited", AgentState::Limited, AgentState::Limited, true),
+            ("looping", AgentState::Looping, AgentState::Stuck, true),
+        ];
+        for (name, state, expected, attention) in legacy {
+            let projected = daemon::legacy_state(*state);
+            assert_eq!(projected, *expected, "{name} legacy projection");
+            assert_eq!(
+                projected.needs_attention(),
+                *attention,
+                "{name} must keep its attention meaning for an old client"
+            );
+            assert!(
+                [
+                    "unknown", "working", "waiting", "error", "done", "idle", "stuck",
+                    "limited"
+                ]
+                .contains(&projected.label()),
+                "{name} projects outside the legacy vocabulary"
+            );
+        }
     }
 
     // --- a daemon that answers but cannot be read is not "not running" ---
