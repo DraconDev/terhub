@@ -3663,7 +3663,7 @@ mod tests {
     }
 
     #[test]
-    fn vibe_screen_distinguishes_composer_work_and_permission() {
+    fn state_accuracy_vibe_composer_work_schedule_and_permission() {
         let m = compiled();
         let composer = concat!(
             "──────── DeepSeek V4.1 Flash[max] · accept edits · auto-approve ─\n",
@@ -3682,7 +3682,10 @@ mod tests {
         let compact_background_rail = format!("▪ 2\n{composer}");
         let empty_background_rail = format!("Ctrl+X to navigate · ▪ 0 tasks · ≡ 4/4\n{composer}");
         let scheduled_loop = format!("    ◷ loop in 3m\n{composer}");
-        let mixed_rail = format!("▪ 2 tasks · ◷ loop in <1m · ! goal blocked · ≡ 4/6\n{composer}");
+        let mixed_rail = format!("◷ loop in <1m · ≡ 4/6\n{composer}");
+        let active_rail = format!("▪ 2 tasks · ◷ loop in <1m · ≡ 4/6\n{composer}");
+        let active_turn = format!("◷ loop in 3m\n{working}");
+        let permission_during_schedule = format!("{scheduled_loop}Permission for the bash tool\n");
         let old_countdown = format!("◷ loop in 3m\n{}{composer}", "\n".repeat(DEFAULT_TAIL));
         let loop_prose = format!("The status reads ◷ loop in 3m\n{composer}");
         let question_with_tasks = "⠖  User input required… (11m48s Esc/Ctrl+C to interrupt)     Ctrl+X to navigate · ▪ 1 task\n│ ↑↓/jk navigate  Enter select  Esc cancel │\n";
@@ -3695,8 +3698,11 @@ mod tests {
             (background_rail.as_str(), AgentState::Working),
             (compact_background_rail.as_str(), AgentState::Working),
             (empty_background_rail.as_str(), AgentState::Idle),
-            (scheduled_loop.as_str(), AgentState::Looping),
-            (mixed_rail.as_str(), AgentState::Looping),
+            (scheduled_loop.as_str(), AgentState::Scheduled),
+            (mixed_rail.as_str(), AgentState::Scheduled),
+            (active_rail.as_str(), AgentState::Working),
+            (active_turn.as_str(), AgentState::Working),
+            (permission_during_schedule.as_str(), AgentState::Waiting),
             (old_countdown.as_str(), AgentState::Idle),
             (loop_prose.as_str(), AgentState::Idle),
             (question_with_tasks, AgentState::Waiting),
@@ -3712,6 +3718,65 @@ mod tests {
                 .summary,
             "◷ loop in <1m"
         );
+    }
+
+    #[test]
+    fn state_accuracy_scheduled_wake_is_not_a_repeat() {
+        let m = compiled();
+        let repeated_failure = "Error: execution failed while running the same command\n".repeat(4);
+        let timer = "◷ loop in 8m\n";
+        for (screen, expected) in [
+            (repeated_failure.clone(), AgentState::Looping),
+            (format!("{repeated_failure}{timer}"), AgentState::Scheduled),
+            (format!("{timer}{repeated_failure}"), AgentState::Looping),
+        ] {
+            let hit = classify_screen(&m, "vibe", &screen, false, false).unwrap();
+            assert_eq!(hit.state, expected, "{screen}");
+            if hit.state == AgentState::Scheduled {
+                assert_eq!(hit.summary, "◷ loop in 8m");
+                assert!(!hit.state.needs_attention());
+            } else {
+                assert!(hit.state.needs_attention());
+            }
+        }
+        // A rail that scrolled off is not a live schedule.
+        assert!(classify_screen_owned(&m, "vibe", "◷ loop in 8m\nbody\n", false, false, 1).is_none());
+    }
+
+    #[test]
+    fn state_accuracy_quota_retry_needs_independent_live_evidence() {
+        let m = compiled();
+        let wall = "Error: 429 quota exceeded. Try again in 300s.\n";
+        let retry_banner = "── ⠸ Retrying (11/15) in 59s... ──\n";
+        for (suffix, expected) in [
+            ("", AgentState::Limited),
+            ("The docs say Retrying (11/15) in 59s...\n", AgentState::Limited),
+            ("Automatically retrying in 59s would require enabling retries.\n", AgentState::Limited),
+            (retry_banner, AgentState::Retrying),
+            ("glla: ⏳ auto-retrying · auto-retry in 4m 59s\n", AgentState::Retrying),
+            ("glla: ⏸ manual recovery hold\n", AgentState::Limited),
+        ] {
+            let hit = classify_screen(&m, "pi", &format!("{wall}{suffix}"), true, false).unwrap();
+            assert_eq!(hit.state, expected, "{hit:?} from {suffix:?}");
+            assert!(hit.summary.contains("quota"), "{hit:?}");
+            assert!(hit.summary.contains(if expected == AgentState::Limited { "300s" } else { "59s" }), "{hit:?}");
+            assert_eq!(hit.state.needs_attention(), expected == AgentState::Limited);
+        }
+        for (fresh, expected) in [
+            ("── ⠦ Working ──\n", AgentState::Working),
+            ("Choose a different model?\n1. Yes\n2. No\nEnter to select\n", AgentState::Waiting),
+            ("Error: authentication failed\n", AgentState::Error),
+            (wall, AgentState::Limited),
+        ] {
+            let screen = format!("{wall}{retry_banner}{fresh}");
+            let hit = classify_screen(&m, "pi", &screen, false, false).unwrap();
+            assert_eq!(hit.state, expected, "{screen}");
+        }
+        let picker = format!("{wall}Choose a different model?\n1. Yes\n2. No\nEnter to select\n{retry_banner}");
+        assert_eq!(classify_screen(&m, "pi", &picker, false, false).unwrap().state, AgentState::Waiting);
+        let screen = format!("{wall}{retry_banner}");
+        assert_eq!(classify_screen_owned(&m, "pi", &screen, false, false, 1).unwrap().state, AgentState::Working,
+            "a retry without a visible quota wall must not be labeled a quota retry");
     }
 
     #[test]
