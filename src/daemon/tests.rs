@@ -3030,7 +3030,7 @@ fn working_carry_drops_stale_summary() {
     let rec = merge_record(
         Some(&old),
         false,
-        None,
+        pi_working_screen(),
         Some(("pi", 60)),
         &test_pane(),
         now,
@@ -3089,7 +3089,7 @@ fn stuck_carries_turn_without_ending_it() {
     let stuck = merge_record(
         Some(&old),
         false,
-        None,
+        pi_working_screen(),
         Some(("pi", 500)),
         &test_pane(),
         now,
@@ -3120,7 +3120,7 @@ fn stuck_after_still_cpu() {
     let rec = merge_record(
         Some(&old),
         false,
-        None,
+        pi_working_screen(),
         Some(("pi", 500)),
         &test_pane(),
         now,
@@ -3143,7 +3143,7 @@ fn a_paused_agent_is_not_reported_as_stuck() {
     let mut rec = merge_record(
         Some(&old),
         false,
-        None,
+        pi_working_screen(),
         Some(("pi", 500)),
         &test_pane(),
         now,
@@ -3174,7 +3174,7 @@ fn the_pause_clock_survives_the_next_poll() {
     let mut rec = merge_record(
         Some(&old),
         false,
-        None,
+        pi_working_screen(),
         Some(("pi", 500)),
         &test_pane(),
         now,
@@ -3193,7 +3193,7 @@ fn the_pause_clock_survives_the_next_poll() {
     let mut rec2 = merge_record(
         Some(&rec),
         false,
-        None,
+        pi_working_screen(),
         Some(("pi", 500)),
         &test_pane(),
         later,
@@ -3251,18 +3251,14 @@ fn a_resumed_agent_is_not_immediately_reported_as_stuck() {
     let rec = merge_record(
         Some(&resumed),
         false,
-        None,
+        pi_working_screen(),
         Some(("pi", 500)),
         &test_pane(),
         now,
         STUCK_SECS,
     )
     .expect("no record");
-    assert_ne!(
-        rec.state,
-        AgentState::Stuck,
-        "a resumed agent is working again, not hung"
-    );
+    assert_eq!(rec.state, AgentState::Working, "work resumed without a false hang");
 }
 
 #[test]
@@ -3281,13 +3277,13 @@ fn a_pause_that_is_still_on_keeps_its_silence() {
 #[test]
 fn a_resumed_agent_keeps_its_real_state() {
     // The pause is read from the process state every poll and
-    // never carried, so a resumed pane is working again at once.
+    // never carried, so a pane without a stop signal uses its real state.
     let now = 100_000;
     let old = carried("pi", AgentState::Working, 500, now - 601, now - 601);
     let mut rec = merge_record(
         Some(&old),
         false,
-        None,
+        pi_working_screen(),
         Some(("pi", 500)),
         &test_pane(),
         now,
@@ -3321,7 +3317,7 @@ fn stuck_keeps_clock_while_still() {
     let rec = merge_record(
         Some(&old),
         false,
-        None,
+        pi_working_screen(),
         Some(("pi", 500)),
         &test_pane(),
         now,
@@ -3340,7 +3336,7 @@ fn stuck_disabled_when_zero() {
     let rec = merge_record(
         Some(&old),
         false,
-        None,
+        pi_working_screen(),
         Some(("pi", 500)),
         &test_pane(),
         now,
@@ -3479,14 +3475,10 @@ fn hook_idle_yields_to_live_screen_evidence() {
         Some((AgentState::Working, now, "── ⠴ Working ──".to_string())),
         "live work must override a stale hook idle"
     );
-    // Attention verdicts promote with their own line as the summary.
+    // Quota also overrides hook idle, but it must stay screen-derived.
     let hit = screen_hit(None, AgentState::Limited, "Error: 429 quota exceeded");
-    let got = hook_idle_promotion(&idle_hook, hit.as_ref(), Some("pi"), now);
-    assert_eq!(
-        got.map(|(s, _, _)| s),
-        Some(AgentState::Limited),
-        "a quota wall must not hide behind hook idle"
-    );
+    assert!(live_wait_supersedes_hook(&idle_hook, hit.as_ref(), Some("pi")));
+    assert!(!live_wait_supersedes_hook(&idle_hook, hit.as_ref(), None));
     // No process behind an anonymous hit: no promotion (a micro `>`
     // bar must never impersonate an agent).
     let hit = screen_hit(None, AgentState::Working, "── ⠴ Working ──");
@@ -3536,7 +3528,7 @@ fn custom_stuck_threshold_honored() {
     let rec = merge_record(
         Some(&old),
         false,
-        None,
+        pi_working_screen(),
         Some(("pi", 500)),
         &test_pane(),
         now,
@@ -3579,7 +3571,7 @@ fn cpu_movement_clears_stuck() {
     let rec = merge_record(
         Some(&old),
         false,
-        None,
+        pi_working_screen(),
         Some(("pi", 750)),
         &test_pane(),
         now,
@@ -3599,7 +3591,7 @@ fn restarted_agent_resets_clock() {
     let rec = merge_record(
         Some(&old),
         false,
-        None,
+        pi_working_screen(),
         Some(("pi", 100)),
         &test_pane(),
         now,
