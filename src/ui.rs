@@ -1520,7 +1520,7 @@ fn render_table(
         .filtered
         .iter()
         .filter_map(|p| app.agents.get(&p.id))
-        .map(|r| r.display_label_for(&r.summary).chars().count())
+        .map(|r| r.state.display_label_for(&r.summary).chars().count())
         .max()
         .unwrap_or(0)
         .max("State".len())
