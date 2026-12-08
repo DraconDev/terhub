@@ -718,13 +718,9 @@ pub(crate) fn live_wait_supersedes_hook(
     rec.source == Source::Hook
         && matches!(
             (rec.stuck_base.unwrap_or(rec.state), hit.state),
-            (Idle, Limited)
-                | (Idle | Working | Scheduled | Retrying, Scheduled)
-                | (Idle | Working | Limited | Scheduled | Retrying, Retrying)
-                | (
-                    Limited | Scheduled | Retrying,
-                    Working | Waiting | Error | Looping | Done
-                )
+            (Idle | Unknown | Working, Limited | Scheduled | Retrying)
+                | (Limited, Retrying | Working | Waiting | Error | Looping | Done | Idle)
+                | (Scheduled | Retrying, _)
         )
 }
 
@@ -856,12 +852,17 @@ pub(crate) fn merge_record_owned(
     done_idle_secs: u64,
 ) -> Option<AgentRecord> {
     use AgentState::{Done, Idle, Unknown, Waiting, Working};
+    let screen = screen.filter(|hit| {
+        // Keep attention evidence for generic wrappers, but don't use a
+        // different agent's activity or timer to describe this process.
+        hit.state.needs_attention()
+            || proc_hit.is_none_or(|(agent, _, _)| {
+                hit.agent.as_deref().is_none_or(|owner| owner.eq_ignore_ascii_case(agent))
+            })
+    });
     let (agent, state, source) = match (proc_hit, screen.as_ref()) {
         (Some((pa, _, _)), hit) => {
-            let state = hit.map_or_else(
-                || carried.map(|old| old.state).unwrap_or(Unknown),
-                |h| h.state,
-            );
+            let state = hit.map_or(Unknown, |h| h.state);
             // Only an editor in the agent's own process tree can block it.
             let state = if matches!(state, Unknown | Working)
                 && is_editor_command(&pane.command)
@@ -893,12 +894,9 @@ pub(crate) fn merge_record_owned(
         ),
         _ => (now, String::new()),
     };
-    // Waiting/error/limited rows show the prompt (or error) line that
-    // tripped the classifier — the text you must read to act. Idle and
-    // Done rows show the completion line, for the same reason.
-    // Looping rows show the line that is repeating. Refreshed
-    // every poll; the clock above still decides notifications. Working
-    // rows stay summary-free: spinner text is noise, not information.
+    // Non-working screen verdicts show the evidence (prompt, error,
+    // countdown, completion, etc.). Refresh it without restarting the
+    // state clock, so a ticking countdown isn't a state transition.
     if state != Working
         && let Some(hit) = screen.as_ref()
         && hit.state == state
@@ -920,7 +918,9 @@ pub(crate) fn merge_record_owned(
     // A new work verdict cannot inherit the CPU/screen stillness of an
     // unclassified or scheduled pane. Those clocks do not measure a hang.
     let newly_observed_work = state == Working
-        && carried.is_some_and(|old| !matches!(old.state, Working | Idle | AgentState::Stuck));
+        && carried.is_some_and(|old| {
+            !matches!(old.state, Working | Idle | AgentState::Stuck | AgentState::Paused)
+        });
     let (ticks, still, astart) = match proc_hit {
         Some((pa, t, s)) => carried
             .filter(|_| !newly_observed_work)
