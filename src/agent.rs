@@ -734,7 +734,9 @@ impl CompiledManifest {
             {
                 loop_status = Some((i, clock));
             }
-            let pi_retry = self.agent.eq_ignore_ascii_case("pi")
+            let pi_retry = self
+                .agent
+                .eq_ignore_ascii_case("pi")
                 .then(|| pi_retry_countdown(line))
                 .flatten();
             let quota_wall =
@@ -3746,7 +3748,9 @@ mod tests {
             }
         }
         // A rail that scrolled off is not a live schedule.
-        assert!(classify_screen_owned(&m, "vibe", "◷ loop in 8m\nbody\n", false, false, 1).is_none());
+        assert!(
+            classify_screen_owned(&m, "vibe", "◷ loop in 8m\nbody\n", false, false, 1).is_none()
+        );
     }
 
     #[test]
@@ -3756,21 +3760,40 @@ mod tests {
         let retry_banner = "── ⠸ Retrying (11/15) in 59s... ──\n";
         for (suffix, expected) in [
             ("", AgentState::Limited),
-            ("The docs say Retrying (11/15) in 59s...\n", AgentState::Limited),
-            ("Automatically retrying in 59s would require enabling retries.\n", AgentState::Limited),
+            (
+                "The docs say Retrying (11/15) in 59s...\n",
+                AgentState::Limited,
+            ),
+            (
+                "Automatically retrying in 59s would require enabling retries.\n",
+                AgentState::Limited,
+            ),
             (retry_banner, AgentState::Retrying),
-            ("glla: ⏳ auto-retrying · auto-retry in 4m 59s\n", AgentState::Retrying),
+            (
+                "glla: ⏳ auto-retrying · auto-retry in 4m 59s\n",
+                AgentState::Retrying,
+            ),
             ("glla: ⏸ manual recovery hold\n", AgentState::Limited),
         ] {
             let hit = classify_screen(&m, "pi", &format!("{wall}{suffix}"), true, false).unwrap();
             assert_eq!(hit.state, expected, "{hit:?} from {suffix:?}");
             assert!(hit.summary.contains("quota"), "{hit:?}");
-            assert!(hit.summary.contains(if expected == AgentState::Limited { "300s" } else { "59s" }), "{hit:?}");
+            assert!(
+                hit.summary.contains(if expected == AgentState::Limited {
+                    "300s"
+                } else {
+                    "59s"
+                }),
+                "{hit:?}"
+            );
             assert_eq!(hit.state.needs_attention(), expected == AgentState::Limited);
         }
         for (fresh, expected) in [
             ("── ⠦ Working ──\n", AgentState::Working),
-            ("Choose a different model?\n1. Yes\n2. No\nEnter to select\n", AgentState::Waiting),
+            (
+                "Choose a different model?\n1. Yes\n2. No\nEnter to select\n",
+                AgentState::Waiting,
+            ),
             ("Error: authentication failed\n", AgentState::Error),
             (wall, AgentState::Limited),
         ] {
@@ -3778,11 +3801,23 @@ mod tests {
             let hit = classify_screen(&m, "pi", &screen, false, false).unwrap();
             assert_eq!(hit.state, expected, "{screen}");
         }
-        let picker = format!("{wall}Choose a different model?\n1. Yes\n2. No\nEnter to select\n{retry_banner}");
-        assert_eq!(classify_screen(&m, "pi", &picker, false, false).unwrap().state, AgentState::Waiting);
+        let picker = format!(
+            "{wall}Choose a different model?\n1. Yes\n2. No\nEnter to select\n{retry_banner}"
+        );
+        assert_eq!(
+            classify_screen(&m, "pi", &picker, false, false)
+                .unwrap()
+                .state,
+            AgentState::Waiting
+        );
         let screen = format!("{wall}{retry_banner}");
-        assert_eq!(classify_screen_owned(&m, "pi", &screen, false, false, 1).unwrap().state, AgentState::Working,
-            "a retry without a visible quota wall must not be labeled a quota retry");
+        assert_eq!(
+            classify_screen_owned(&m, "pi", &screen, false, false, 1)
+                .unwrap()
+                .state,
+            AgentState::Working,
+            "a retry without a visible quota wall must not be labeled a quota retry"
+        );
     }
 
     #[test]

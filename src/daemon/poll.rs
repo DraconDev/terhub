@@ -719,7 +719,10 @@ pub(crate) fn live_wait_supersedes_hook(
         && matches!(
             (rec.stuck_base.unwrap_or(rec.state), hit.state),
             (Idle | Unknown | Working, Limited | Scheduled | Retrying)
-                | (Limited, Retrying | Working | Waiting | Error | Looping | Done | Idle)
+                | (
+                    Limited,
+                    Retrying | Working | Waiting | Error | Looping | Done | Idle
+                )
                 | (Scheduled | Retrying, _)
         )
 }
@@ -857,7 +860,9 @@ pub(crate) fn merge_record_owned(
         // different agent's activity or timer to describe this process.
         hit.state.needs_attention()
             || proc_hit.is_none_or(|(agent, _, _)| {
-                hit.agent.as_deref().is_none_or(|owner| owner.eq_ignore_ascii_case(agent))
+                hit.agent
+                    .as_deref()
+                    .is_none_or(|owner| owner.eq_ignore_ascii_case(agent))
             })
     });
     let (agent, state, source) = match (proc_hit, screen.as_ref()) {
@@ -919,7 +924,10 @@ pub(crate) fn merge_record_owned(
     // unclassified or scheduled pane. Those clocks do not measure a hang.
     let newly_observed_work = state == Working
         && carried.is_some_and(|old| {
-            !matches!(old.state, Working | Idle | AgentState::Stuck | AgentState::Paused)
+            !matches!(
+                old.state,
+                Working | Idle | AgentState::Stuck | AgentState::Paused
+            )
         });
     let (ticks, still, astart) = match proc_hit {
         Some((pa, t, s)) => carried
