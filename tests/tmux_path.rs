@@ -15,18 +15,16 @@ fn find_tmux_skips_non_executable_shadow() {
     std::fs::write(shadow.join("tmux"), "this is not tmux\n").unwrap();
     std::fs::set_permissions(shadow.join("tmux"), std::fs::Permissions::from_mode(0o644)).unwrap();
     // The real tmux, resolved before PATH is narrowed.
-    let real_dir = std::env::var_os("PATH")
-        .map(|p| {
-            std::env::split_paths(&p)
-                .find(|d| {
-                    d.join("tmux").is_file()
-                        && std::fs::metadata(d.join("tmux"))
-                            .map(|m| m.permissions().mode() & 0o111 != 0)
-                            .unwrap_or(false)
-                })
-                .expect("real tmux required on PATH for this suite (CI installs it)")
+    let ambient =
+        std::env::var_os("PATH").expect("PATH must be set for this suite");
+    let real_dir = std::env::split_paths(&ambient)
+        .find(|d| {
+            d.join("tmux").is_file()
+                && std::fs::metadata(d.join("tmux"))
+                    .map(|m| m.permissions().mode() & 0o111 != 0)
+                    .unwrap_or(false)
         })
-        .expect("PATH must be set");
+        .expect("real tmux required on PATH for this suite (CI installs it)");
     // SAFETY: single test in this binary.
     unsafe {
         std::env::set_var(
@@ -47,14 +45,20 @@ fn find_tmux_skips_non_executable_shadow() {
         "non-executable tmux shadow must not construct"
     );
 
-    // Shadow first, real tmux later: the lookup must skip past the
-    // shadow. A private socket with no server answers Ok(empty) when
-    // the real binary runs; the shadow would fail at spawn instead.
+    // Shadow first, real tmux next, then the ambient PATH: the lookup must
+    // skip past the shadow, and the real tmux may be a wrapper script that
+    // still needs its interpreter (a Nix-packaged `#!/usr/bin/env bash`
+    // shim is not runnable with a two-entry PATH).
     // SAFETY: same single-test ownership.
     unsafe {
         std::env::set_var(
             "PATH",
-            format!("{}:{}", shadow.display(), real_dir.display()),
+            format!(
+                "{}:{}:{}",
+                shadow.display(),
+                real_dir.display(),
+                ambient.to_string_lossy()
+            ),
         );
     }
     let sessions = Tmux::new()
