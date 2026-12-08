@@ -3,9 +3,20 @@
 //!
 //! Single test function: it owns TERHUB_RUNTIME_DIR for this test binary.
 use std::process::{Child, Command};
+use std::sync::{Mutex, MutexGuard};
 use std::time::Duration;
 use terhub::agent::{AgentState, HookEvent, Source};
 use terhub::daemon::{self, Request};
+
+/// Both tests in this binary own the same process-wide environment
+/// (`TERHUB_RUNTIME_DIR` and friends), so they must never overlap. A
+/// poisoned lock is reused on purpose: a panicking test must not wedge
+/// the other one behind a lock nobody can take.
+static ENV_LOCK: Mutex<()> = Mutex::new(());
+
+fn env_guard() -> MutexGuard<'static, ()> {
+    ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner())
+}
 
 fn wait_for(cond: impl Fn() -> bool, tries: u32) -> bool {
     for _ in 0..tries {
@@ -53,6 +64,7 @@ impl Drop for TestDaemon {
 
 #[test]
 fn daemon_hook_snapshot_expire_shutdown() {
+    let _env = env_guard();
     // Fail loudly without tmux (the backend.rs house rule): a silent
     // early return reports "passed" with zero assertions executed.
     // CI installs tmux; see .github/workflows/ci.yml.
