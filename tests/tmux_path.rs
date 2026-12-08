@@ -15,8 +15,7 @@ fn find_tmux_skips_non_executable_shadow() {
     std::fs::write(shadow.join("tmux"), "this is not tmux\n").unwrap();
     std::fs::set_permissions(shadow.join("tmux"), std::fs::Permissions::from_mode(0o644)).unwrap();
     // The real tmux, resolved before PATH is narrowed.
-    let ambient =
-        std::env::var_os("PATH").expect("PATH must be set for this suite");
+    let ambient = std::env::var_os("PATH").expect("PATH must be set for this suite");
     let real_dir = std::env::split_paths(&ambient)
         .find(|d| {
             d.join("tmux").is_file()

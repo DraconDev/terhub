@@ -406,8 +406,12 @@ fn state_accuracy_live_agent_without_work_evidence() {
     };
 
     // Identity without activity: listed, named, and *not* working.
-    tmux.send_keys(&pane, &format!("{} -c 'sleep 120 & wait'", fake.display()), true)
-        .unwrap();
+    tmux.send_keys(
+        &pane,
+        &format!("{} -c 'sleep 120 & wait'", fake.display()),
+        true,
+    )
+    .unwrap();
     assert!(
         wait_for(
             || record(&pane).is_some_and(|r| r.agent == "pi"

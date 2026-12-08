@@ -344,19 +344,17 @@ fn state_accuracy_marks_and_counts_agree() {
     );
     app.agents.insert(
         "%2".to_string(),
-        rec(
-            "%2",
-            "beta",
-            AgentState::Limited,
-            "quota · resets in 4m",
-        ),
+        rec("%2", "beta", AgentState::Limited, "quota · resets in 4m"),
     );
     let text = render_lines(&mut app, 140, 20).join("\n");
     let scheduled = row(&text, "%1");
     assert!(scheduled.contains("scheduled"), "{scheduled}");
     assert!(!scheduled.contains("looping"), "{scheduled}");
     assert!(scheduled.contains("◷ loop in 8m"), "{scheduled}");
-    assert!(!scheduled.contains('!'), "scheduled wake marked: {scheduled}");
+    assert!(
+        !scheduled.contains('!'),
+        "scheduled wake marked: {scheduled}"
+    );
     let quota = row(&text, "%2");
     assert!(quota.contains("quota"), "{quota}");
     assert!(quota.contains('!'), "quota wall unmarked: {quota}");

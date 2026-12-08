@@ -234,8 +234,7 @@ fn mixed_builds_keep_working() {
             );
             assert!(
                 [
-                    "unknown", "working", "waiting", "error", "done", "idle", "stuck",
-                    "limited"
+                    "unknown", "working", "waiting", "error", "done", "idle", "stuck", "limited"
                 ]
                 .contains(&projected.label()),
                 "{name} projects outside the legacy vocabulary"
