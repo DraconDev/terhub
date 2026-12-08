@@ -775,7 +775,7 @@ fn continuity_ignores_agent_case() {
     let rec = merge_record_owned(
         Some(&old),
         false,
-        None,
+        pi_working_screen(),
         Some(("pi", 50, 100)),
         &test_pane(),
         false,
@@ -795,14 +795,14 @@ fn frozen_screen_makes_a_live_agent_idle() {
     let now = 100_000;
     // The real failure case: the process is alive and its REPL keeps
     // burning CPU, so Stuck never trips, but the screen has not moved
-    // for longer than the quiet threshold — it finished. No
-    // completion text, no pattern.
+    // for longer than the quiet threshold — a leftover work
+    // marker must not pin it as a working turn.
     let mut old = carried("pi", AgentState::Working, 500, now - 4, now - 900);
     old.quiet_since = now - (QUIET_IDLE_SECS + 300);
     let rec = merge_record_owned(
         Some(&old),
         false,
-        None,
+        pi_working_screen(),
         Some(("pi", 500, 100)),
         &test_pane(),
         false,
@@ -874,7 +874,7 @@ fn quiet_idle_survives_the_poll_loop() {
     let rec = merge_record_owned(
         Some(&old),
         false,
-        None,
+        pi_working_screen(),
         Some(("pi", 500, 100)),
         &test_pane(),
         false,
@@ -902,7 +902,7 @@ fn quiet_idle_survives_the_poll_loop() {
     let rec2 = merge_record_owned(
         Some(&carried2),
         false,
-        None,
+        pi_working_screen(),
         Some(("pi", 500, 100)),
         &test_pane(),
         false,
@@ -927,7 +927,7 @@ fn quiet_idle_survives_the_poll_loop() {
     let rec3 = merge_record_owned(
         Some(&carried3),
         false,
-        None,
+        pi_working_screen(),
         Some(("pi", 500, 100)),
         &test_pane(),
         false,
@@ -954,14 +954,13 @@ fn resumed_work_restarts_the_idle_clock() {
     let mut old = carried("pi", AgentState::Idle, 500, now - 900, now - 900);
     old.quiet_since = now - 900;
     old.screen_hash = h;
-    // Merge alone flips on a recently-quiet screen (fresh CPU ticks
-    // keep Stuck out of it) ...
+    // Merge alone detects the active turn on a recently-quiet screen.
     let mut fresh = old.clone();
     fresh.quiet_since = now - 2;
     let rec = merge_record_owned(
         Some(&fresh),
         false,
-        None,
+        pi_working_screen(),
         Some(("pi", 900, 100)),
         &test_pane(),
         false,
@@ -995,7 +994,7 @@ fn resumed_work_restarts_the_idle_clock() {
     let demoted = merge_record_owned(
         Some(&working),
         false,
-        None,
+        pi_working_screen(),
         Some(("pi", 500, 100)),
         &test_pane(),
         false,
@@ -1016,18 +1015,14 @@ fn resumed_work_restarts_the_idle_clock() {
 }
 
 #[test]
-fn idle_flips_back_to_working_when_the_screen_moves() {
+fn idle_flips_back_to_working_when_the_screen_shows_work() {
     let now = 100_000;
     let mut old = carried("pi", AgentState::Idle, 500, now - 900, now - 900);
-    old.quiet_since = now - 900;
-    // quiet_since is one poll stale, so a resumed screen shows up here
-    // as "recently quiet". Fresh CPU ticks keep Stuck out of it.
-    let mut fresh = old.clone();
-    fresh.quiet_since = now - 2;
+    old.quiet_since = now - 2;
     let rec = merge_record_owned(
-        Some(&fresh),
+        Some(&old),
         false,
-        None,
+        pi_working_screen(),
         Some(("pi", 900, 100)),
         &test_pane(),
         false,
@@ -1107,7 +1102,7 @@ fn quiet_idle_below_threshold_stays_working() {
     let rec = merge_record_owned(
         Some(&old),
         false,
-        None,
+        pi_working_screen(),
         Some(("pi", 500, 100)),
         &test_pane(),
         false,
@@ -1162,7 +1157,7 @@ fn quiet_idle_zero_disables_the_flip() {
     let rec = merge_record_owned(
         Some(&old),
         false,
-        None,
+        pi_working_screen(),
         Some(("pi", 500, 100)),
         &test_pane(),
         false,
@@ -1481,7 +1476,7 @@ fn finished_quiet_pane_reads_idle_not_stuck() {
     let rec = merge_record_owned(
         Some(&old),
         false,
-        None,
+        pi_working_screen(),
         Some(("pi", 500, 100)),
         &test_pane(),
         false,
@@ -1515,7 +1510,7 @@ fn recently_frozen_pane_reads_stuck() {
     let rec = merge_record_owned(
         Some(&old),
         false,
-        None,
+        pi_working_screen(),
         Some(("pi", 500, 100)),
         &test_pane(),
         false,
@@ -1539,7 +1534,7 @@ fn recently_frozen_pane_reads_stuck() {
     let rec = merge_record_owned(
         Some(&idle),
         false,
-        None,
+        screen_hit(Some("pi"), AgentState::Idle, "composer ready"),
         Some(("pi", 500, 100)),
         &test_pane(),
         false,
@@ -1562,7 +1557,7 @@ fn recently_frozen_pane_reads_stuck() {
     let rec = merge_record_owned(
         Some(&idle_long),
         false,
-        None,
+        screen_hit(Some("pi"), AgentState::Idle, "composer ready"),
         Some(("pi", 500, 100)),
         &test_pane(),
         false,
@@ -2584,6 +2579,10 @@ fn harness_screen_records_drop_as_ghosts() {
     assert!(carry_record(&proc_old, &harness, now, HOOK_STALE_SECS));
 }
 
+fn pi_working_screen() -> Option<ScreenHit> {
+    screen_hit(Some("pi"), AgentState::Working, "── ⠴ Working ──")
+}
+
 #[test]
 fn proc_identity_beats_screen_guess() {
     // Screen says claude, process tree says pi: trust the tree.
@@ -2599,10 +2598,10 @@ fn proc_identity_beats_screen_guess() {
     )
     .expect("no record");
     assert_eq!(rec.agent, "pi");
-    assert_eq!(rec.state, AgentState::Working);
+    assert_eq!(rec.state, AgentState::Unknown);
     assert_eq!(rec.source, Source::Proc);
     assert_eq!((rec.cpu_ticks, rec.cpu_still_since), (100, now));
-    // Working rows stay summary-free: spinner text is noise.
+    // Another agent's spinner is not evidence of this agent's state.
     assert!(rec.summary.is_empty());
 }
 
@@ -2650,22 +2649,24 @@ fn screen_limited_wins_state_proc_keeps_identity() {
 }
 
 #[test]
-fn proc_without_screen_is_working() {
-    // The %192 case: agent binary alive, screen unreadable.
+fn state_accuracy_process_identity_is_not_activity() {
     let now = 100_000;
-    let rec = merge_record(
-        None,
-        false,
-        None,
-        Some(("pi", 50)),
-        &test_pane(),
-        now,
-        STUCK_SECS,
-    )
-    .expect("no record");
-    assert_eq!(rec.agent, "pi");
-    assert_eq!(rec.state, AgentState::Working);
-    assert_eq!(rec.source, Source::Proc);
+    let pane = test_pane();
+    let proc = Some(("pi", 50));
+    let merge = |old: Option<&AgentRecord>, screen, now| {
+        merge_record(old, false, screen, proc, &pane, now, STUCK_SECS).expect("agent present")
+    };
+    let unknown = merge(None, None, now);
+    assert_eq!(unknown.agent, "pi");
+    assert_eq!(unknown.source, Source::Proc);
+    assert_eq!(unknown.state, AgentState::Unknown);
+    let quiet = merge(Some(&unknown), None, now + STUCK_SECS + QUIET_IDLE_SECS);
+    assert_eq!(quiet.state, AgentState::Unknown, "liveness and elapsed time prove neither work nor a hang");
+    let active = merge(Some(&quiet), pi_working_screen(), quiet.updated_at + 1);
+    assert_eq!(active.state, AgentState::Working);
+    assert_eq!(active.cpu_still_since, active.updated_at, "new work does not inherit an unrelated stillness clock");
+    assert_eq!(merge(Some(&active), None, active.updated_at + 1).state, AgentState::Unknown,
+        "a previous proc-based work verdict cannot keep a lost signal alive");
 }
 
 #[test]
@@ -2742,7 +2743,7 @@ fn editor_foreground_with_agent_means_waiting() {
     assert_eq!(rec.source, Source::Proc);
     // Same editor, no agent anywhere: not our business.
     assert!(merge_record(None, false, None, None, &ed, now, STUCK_SECS).is_none());
-    // Same agent, non-editor foreground: still working.
+    // Same agent, non-editor foreground: no evidence of a wait or work.
     let rec = merge_record(
         None,
         false,
@@ -2753,7 +2754,7 @@ fn editor_foreground_with_agent_means_waiting() {
         STUCK_SECS,
     )
     .expect("no record");
-    assert_eq!(rec.state, AgentState::Working);
+    assert_eq!(rec.state, AgentState::Unknown);
     // An error on screen still wins over the editor foreground.
     let rec = merge_record(
         None,
@@ -2771,7 +2772,7 @@ fn editor_foreground_with_agent_means_waiting() {
 #[test]
 fn sibling_editor_does_not_wait() {
     // Background pi plus a sibling micro: the editor is not pi's
-    // $EDITOR, so pi stays on its own verdict path (Working here).
+    // $EDITOR, so pi stays on its own verdict path (Unknown here).
     let now = 100_000;
     let mut ed = test_pane();
     ed.command = "micro".to_string();
@@ -2790,7 +2791,7 @@ fn sibling_editor_does_not_wait() {
     )
     .expect("no record");
     assert_eq!(rec.agent, "pi");
-    assert_eq!(rec.state, AgentState::Working);
+    assert_eq!(rec.state, AgentState::Unknown);
     assert_eq!(rec.source, Source::Proc);
 }
 
