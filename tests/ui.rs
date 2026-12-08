@@ -298,6 +298,104 @@ fn proc_source_and_stuck_state_render() {
 }
 
 #[test]
+fn state_accuracy_marks_and_counts_agree() {
+    use terhub::agent::{AgentRecord, AgentState, Source};
+    let mut app = app_with_panes();
+    let rec = |pane: &str, session: &str, state: AgentState, summary: &str| AgentRecord {
+        pane: pane.to_string(),
+        agent: "pi".to_string(),
+        state,
+        source: Source::Screen,
+        summary: summary.to_string(),
+        session: session.to_string(),
+        window: "editor".to_string(),
+        command: "pi".to_string(),
+        updated_at: 1,
+        state_since: 1,
+        cpu_ticks: 0,
+        cpu_still_since: 0,
+        agent_start: 0,
+        last_turn_secs: 0,
+        screen_hash: 0,
+        quiet_since: 0,
+        last_prompt_at: 0,
+        last_prompt: String::new(),
+        handle: String::new(),
+        model: String::new(),
+        ctx_pct: None,
+        reg_pid: 0,
+        bell: false,
+        bell_reason: String::new(),
+        stuck_base: None,
+    };
+    let row = |text: &str, id: &str| -> String {
+        text.lines()
+            .find(|l| l.contains(id))
+            .unwrap_or_else(|| panic!("missing row {id}:\n{text}"))
+            .to_string()
+    };
+
+    // A scheduled loop wake is a visible countdown, not a blocker: the
+    // table shows the wake text, the state is its own `scheduled` label
+    // (never `looping`), and nothing marks or counts it as needing you.
+    app.agents.insert(
+        "%1".to_string(),
+        rec("%1", "alpha", AgentState::Scheduled, "◷ loop in 8m"),
+    );
+    app.agents.insert(
+        "%2".to_string(),
+        rec(
+            "%2",
+            "beta",
+            AgentState::Limited,
+            "quota · resets in 4m",
+        ),
+    );
+    let text = render_lines(&mut app, 140, 20).join("\n");
+    let scheduled = row(&text, "%1");
+    assert!(scheduled.contains("scheduled"), "{scheduled}");
+    assert!(!scheduled.contains("looping"), "{scheduled}");
+    assert!(scheduled.contains("◷ loop in 8m"), "{scheduled}");
+    assert!(!scheduled.contains('!'), "scheduled wake marked: {scheduled}");
+    let quota = row(&text, "%2");
+    assert!(quota.contains("quota"), "{quota}");
+    assert!(quota.contains('!'), "quota wall unmarked: {quota}");
+    assert!(text.contains("beta (1·1!)"), "counts: \n{text}");
+    assert!(text.contains("alpha (1)"), "counts: \n{text}");
+    assert!(!text.contains("alpha (1·1!)"), "counts: \n{text}");
+    assert!(text.contains("1 need you"), "title: \n{text}");
+
+    // Positive evidence of an automatic retry keeps the quota context
+    // visible but drops the attention flag: nothing to do but wait.
+    app.agents.insert(
+        "%2".to_string(),
+        rec(
+            "%2",
+            "beta",
+            AgentState::Retrying,
+            "quota · retrying in 59s",
+        ),
+    );
+    let text = render_lines(&mut app, 140, 20).join("\n");
+    let retrying = row(&text, "%2");
+    assert!(retrying.contains("retrying"), "{retrying}");
+    assert!(retrying.contains("quota"), "{retrying}");
+    assert!(!retrying.contains('!'), "auto retry marked: {retrying}");
+    assert!(text.contains("beta (1)"), "counts: \n{text}");
+    assert!(!text.contains("need you"), "title: \n{text}");
+
+    // A genuine blocker still counts: the quiet marks above must not
+    // have silenced the attention path.
+    app.agents.insert(
+        "%2".to_string(),
+        rec("%2", "beta", AgentState::Looping, "repeating: Error: 400"),
+    );
+    let text = render_lines(&mut app, 140, 20).join("\n");
+    assert!(row(&text, "%2").contains('!'), "loop unmarked: \n{text}");
+    assert!(text.contains("1 need you"), "title: \n{text}");
+}
+
+#[test]
 fn unclaimed_row_has_no_agent_state() {
     // No record, no agent-state: a shell was never expected to work on
     // its own, so it reads blank — never "idle" like a done agent.
