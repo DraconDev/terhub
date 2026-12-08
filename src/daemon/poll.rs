@@ -708,7 +708,7 @@ pub(crate) fn live_wait_supersedes_hook(
     hit: Option<&ScreenHit>,
     proc_agent: Option<&str>,
 ) -> bool {
-    use AgentState::{Done, Error, Idle, Limited, Looping, Retrying, Scheduled, Waiting, Working};
+    use AgentState::{Done, Error, Idle, Limited, Looping, Retrying, Scheduled, Unknown, Waiting, Working};
     let Some(hit) = hit.filter(|hit| {
         let owner = hit.agent.as_deref().or(proc_agent);
         owner.is_some_and(|a| a.eq_ignore_ascii_case(&rec.agent))
