@@ -334,3 +334,114 @@ fn daemon_hook_snapshot_expire_shutdown() {
     let _ = std::fs::remove_dir_all(&runtime);
     let _ = std::fs::remove_dir_all(&data);
 }
+
+/// A live agent process is an identity, not a work verdict.
+///
+/// End to end through the real daemon and a real tmux server: a pane
+/// running a process genuinely named `pi` must appear in the snapshot
+/// as that agent with unknown activity, because nothing on the screen
+/// says it is doing anything. The same pane with a recognized active
+/// turn must read `working`. This is the daemon-to-snapshot half of the
+/// state-accuracy contract; the merge-level unit test is
+/// `daemon::tests::state_accuracy_process_identity_is_not_activity`.
+#[test]
+fn state_accuracy_live_agent_without_work_evidence() {
+    let _env = env_guard();
+    // Fail loudly without tmux (the backend.rs house rule).
+    assert!(
+        terhub::tmux::Tmux::available(),
+        "tmux is required for this suite (CI installs it)"
+    );
+    let stamp = std::process::id();
+    let runtime = std::env::temp_dir().join(format!("terhubd-sa-{stamp}"));
+    let _ = std::fs::remove_dir_all(&runtime);
+    std::fs::create_dir_all(&runtime).unwrap();
+    let data = std::env::temp_dir().join(format!("terhubd-sa-data-{stamp}"));
+    let _ = std::fs::remove_dir_all(&data);
+    let config = std::env::temp_dir().join(format!("terhubd-sa-cfg-{stamp}.toml"));
+    let _ = std::fs::remove_file(&config);
+    // SAFETY: this test holds ENV_LOCK, and the only other test in this
+    // binary takes it before touching the same variables.
+    unsafe {
+        std::env::set_var("TERHUB_RUNTIME_DIR", &runtime);
+        std::env::set_var("TERHUB_DATA_DIR", &data);
+        std::env::set_var("TERHUB_CONFIG", &config);
+        std::env::set_var(
+            terhub::tmux::SOCKET_ENV,
+            format!("terhub-daemon-sa-{stamp}"),
+        );
+    }
+    let _daemon = TestDaemon::start();
+
+    let tmux = terhub::tmux::Tmux::new().unwrap();
+    let name = format!("terhub-sa-{stamp}");
+    if tmux.session_exists(&name) {
+        tmux.kill_session(&name).unwrap();
+    }
+    tmux.new_session(&name, None, None).unwrap();
+    let pane = tmux.list_panes(&name).unwrap().pop().unwrap().id;
+
+    // A process really named `pi`: copy a shell to that name so the
+    // process-tree matcher identifies an agent exactly as it would for
+    // the real binary. The command keeps the shell alive as the pane's
+    // foreground process (`sleep & wait` is not exec-optimized away).
+    let shell = std::env::var_os("PATH")
+        .and_then(|path| {
+            std::env::split_paths(&path)
+                .map(|dir| dir.join("bash"))
+                .find(|candidate| candidate.is_file())
+        })
+        .expect("bash on PATH is required for this suite");
+    let fake = runtime.join("pi");
+    std::fs::copy(&shell, &fake).unwrap();
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+
+    let record = |pane: &str| {
+        daemon::fetch_snapshot(Duration::from_secs(2))
+            .ok()
+            .and_then(|snap| snap.agents.into_iter().find(|a| a.pane == pane))
+    };
+
+    // Identity without activity: listed, named, and *not* working.
+    tmux.send_keys(&pane, &format!("{} -c 'sleep 120 & wait'", fake.display()), true)
+        .unwrap();
+    assert!(
+        wait_for(
+            || record(&pane).is_some_and(|r| r.agent == "pi"
+                && r.source == Source::Proc
+                && r.state == AgentState::Unknown),
+            150
+        ),
+        "a bare process was not kept visible as unknown: {:?}",
+        record(&pane)
+    );
+
+    // A recognized active turn is working evidence, and it still wins.
+    tmux.interrupt(&pane).unwrap();
+    tmux.send_keys(
+        &pane,
+        &format!(
+            "{} -c 'printf \"── ⠦ Working ──\\n\"; sleep 120 & wait'",
+            fake.display()
+        ),
+        true,
+    )
+    .unwrap();
+    assert!(
+        wait_for(
+            || record(&pane).is_some_and(|r| r.state == AgentState::Working),
+            150
+        ),
+        "a recognized active turn did not read as working: {:?}",
+        record(&pane)
+    );
+
+    tmux.kill_session(&name).unwrap();
+    daemon::send_request(&Request::Shutdown, Duration::from_secs(2)).unwrap();
+    assert!(wait_for(|| !daemon::daemon_alive(), 50));
+    let _ = std::fs::remove_dir_all(&runtime);
+    let _ = std::fs::remove_dir_all(&data);
+}
