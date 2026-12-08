@@ -1512,6 +1512,19 @@ fn render_table(
         .max()
         .unwrap_or(3)
         .clamp(6, 12);
+    // State is sized the same way: the widest label a visible row can
+    // print (`scheduled` is 9, `question` 8, a bare `idle` 4). Reserving
+    // 9 unconditionally squeezed the Pane and Summary columns on narrow
+    // terminals even when no row could ever print that long a label.
+    let state_w = app
+        .filtered
+        .iter()
+        .filter_map(|p| app.agents.get(&p.id))
+        .map(|r| r.display_label_for(&r.summary).chars().count())
+        .max()
+        .unwrap_or(0)
+        .max("State".len())
+        .clamp(5, 9);
     let mut widths = vec![Constraint::Length(1), Constraint::Length(pane_w as u16)];
     if show_session {
         headers.push("Session".to_string());
@@ -1549,7 +1562,7 @@ fn render_table(
         Constraint::Percentage(13),
         Constraint::Percentage(8),
         Constraint::Length(12),
-        Constraint::Length(9),
+        Constraint::Length(state_w as u16),
         Constraint::Length(4),
         Constraint::Length(6),
         Constraint::Length(6),
