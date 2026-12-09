@@ -2451,6 +2451,214 @@ fn a_looping_screen_verdict_survives_the_merge() {
 }
 
 #[test]
+fn finished_proc_pane_decays_from_unknown_to_idle() {
+    // The hookless finished pi pane: the spinner line vanishes at
+    // turn end, the classifier returns nothing (pi prints nothing
+    // distinctive when done), and the process tree still says `pi`.
+    // The merge reads `Unknown` — and without a decay it stayed
+    // `unknown` forever while its idle age climbed, because the
+    // Working->Idle quiet decay only fires while the state *is*
+    // Working. A long-still screen earns the idle verdict.
+    let now = 100_000;
+    let mut old = carried(
+        "pi",
+        AgentState::Working,
+        500,
+        now - (QUIET_IDLE_SECS + 300),
+        now - (QUIET_IDLE_SECS + 300),
+    );
+    old.quiet_since = now - (QUIET_IDLE_SECS + 300);
+    let rec = merge_record_owned(
+        Some(&old),
+        false,
+        None,
+        Some(("pi", 500, 100)),
+        &test_pane(),
+        false,
+        now,
+        STUCK_SECS,
+        QUIET_IDLE_SECS,
+        WAITING_IDLE_SECS,
+        DONE_IDLE_SECS,
+    )
+    .expect("proc pane claims the row");
+    assert_eq!(rec.state, AgentState::Idle);
+    assert_eq!(rec.source, Source::Proc);
+    assert!(rec.summary.is_empty());
+    // A recently-stilled screen has earned nothing yet: the pane
+    // stays `unknown` until the stillness is old enough to mean
+    // finished rather than between-patterns.
+    let mut fresh = carried("pi", AgentState::Working, 500, now - 10, now - 10);
+    fresh.quiet_since = now - 10;
+    let rec = merge_record_owned(
+        Some(&fresh),
+        false,
+        None,
+        Some(("pi", 500, 100)),
+        &test_pane(),
+        false,
+        now,
+        STUCK_SECS,
+        QUIET_IDLE_SECS,
+        WAITING_IDLE_SECS,
+        DONE_IDLE_SECS,
+    )
+    .expect("proc pane claims the row");
+    assert_eq!(rec.state, AgentState::Unknown);
+}
+
+#[test]
+fn stale_looping_verdict_decays_to_idle_over_a_quiet_screen() {
+    // The repetition check is stateless: a loop that recovered and
+    // finished leaves its copies in the visible area, and the
+    // classifier keeps answering `looping` over the completed
+    // answer. Once the screen has been still for the quiet window
+    // the loop is over — a live loop keeps printing, which would
+    // have restarted the quiet clock.
+    let now = 100_000;
+    let mut old = carried(
+        "pi",
+        AgentState::Looping,
+        500,
+        now - (QUIET_IDLE_SECS + 300),
+        now - (QUIET_IDLE_SECS + 300),
+    );
+    old.quiet_since = now - (QUIET_IDLE_SECS + 300);
+    old.summary = "repeating: Error: 400: x".to_string();
+    let hit = screen_hit(
+        Some("pi"),
+        AgentState::Looping,
+        "repeating: Error: 400: x",
+    );
+    let rec = merge_record_owned(
+        Some(&old),
+        false,
+        hit.clone(),
+        Some(("pi", 500, 100)),
+        &test_pane(),
+        false,
+        now,
+        STUCK_SECS,
+        QUIET_IDLE_SECS,
+        WAITING_IDLE_SECS,
+        DONE_IDLE_SECS,
+    )
+    .expect("looping screen verdict claims the pane");
+    assert_eq!(rec.state, AgentState::Idle);
+    assert!(rec.summary.is_empty(), "stale repeat must not ride idle");
+    // Still printing (short quiet): the loop is live and stays.
+    let mut live = carried("pi", AgentState::Looping, 500, now - 5, now - 5);
+    live.quiet_since = now - 5;
+    let rec = merge_record_owned(
+        Some(&live),
+        false,
+        hit,
+        Some(("pi", 500, 100)),
+        &test_pane(),
+        false,
+        now,
+        STUCK_SECS,
+        QUIET_IDLE_SECS,
+        WAITING_IDLE_SECS,
+        DONE_IDLE_SECS,
+    )
+    .expect("looping screen verdict claims the pane");
+    assert_eq!(rec.state, AgentState::Looping);
+}
+
+#[test]
+fn a_looping_hook_row_demotes_over_a_quiet_screen() {
+    // End-to-end version of the latch: a hook row a looping screen
+    // promoted (`turn_start` working -> `looping`) carried forward
+    // with no demotion path, reading red `looping` for the whole
+    // 30-minute hook freshness over a finished answer. The screen
+    // file is unchanged since the loop ended (same hash, old
+    // quiet clock), so the poll demotes it to idle despite the
+    // classifier still finding the streak. A changed screen
+    // (the loop printing again) keeps the verdict.
+    let dir =
+        std::env::temp_dir().join(format!("terhub-poll-loopdecay-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    fake_tmux_file_screen(&dir, 999_999_999, "pi");
+    let tmux = crate::tmux::Tmux::test(dir.join("tmux"));
+    let manifests = builtin_compiled();
+    let now = now_unix();
+    let err = "Error: server_is_overloaded: Our servers are currently overloaded. Please try again later.\n";
+    let screen = format!("{err}{err}{err}{err}The work finished and the answer is complete.\n~/Dev/terhub (main)\n");
+    std::fs::write(dir.join("screen.txt"), &screen).unwrap();
+    let mut old = hook_record(now);
+    old.pane = "%50".to_string();
+    old.agent = "pi".to_string();
+    old.command = "pi".to_string();
+    old.state = AgentState::Looping;
+    old.summary = "repeating: Error: server_is_overloaded".to_string();
+    old.screen_hash = crate::daemon::poll::screen_hash(&screen);
+    old.quiet_since = now - (QUIET_IDLE_SECS + 60);
+    let prev = HashMap::from([(old.pane.clone(), old)]);
+    let (next, _, _, _, _) = poll_sync_with(&tmux, prev, &manifests, Tunables::default());
+    assert_eq!(
+        next["%50"].state,
+        AgentState::Idle,
+        "a finished loop must not stay looping while the hook is fresh"
+    );
+    // The loop prints again: the hash moves, the quiet clock
+    // restarts, and the verdict is live once more.
+    let mut old = hook_record(now);
+    old.pane = "%50".to_string();
+    old.agent = "pi".to_string();
+    old.command = "pi".to_string();
+    old.state = AgentState::Looping;
+    old.summary = "repeating: Error: server_is_overloaded".to_string();
+    old.screen_hash = crate::daemon::poll::screen_hash(&screen);
+    old.quiet_since = now - (QUIET_IDLE_SECS + 60);
+    let screen2 = format!("{screen}{err}");
+    std::fs::write(dir.join("screen.txt"), &screen2).unwrap();
+    let prev = HashMap::from([(old.pane.clone(), old)]);
+    let (next, _, _, _, _) = poll_sync_with(&tmux, prev, &manifests, Tunables::default());
+    assert_eq!(
+        next["%50"].state,
+        AgentState::Looping,
+        "a loop that is still printing must stay looping"
+    );
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn live_screen_supersedes_a_looping_hook_row() {
+    // The latch's other half: once the screen moves on (work, a
+    // question, idle chrome), the hook branch must not keep
+    // carrying `looping` — the merge re-derives from the live
+    // screen instead, exactly as it already did for `limited`.
+    // A still-looping screen does not supersede (the merge would
+    // only re-derive the same verdict with a weaker source).
+    use crate::daemon::poll::live_wait_supersedes_hook;
+    let now = 100_000;
+    let mut rec = hook_record(now);
+    rec.agent = "pi".to_string();
+    rec.state = AgentState::Looping;
+    for state in [
+        AgentState::Working,
+        AgentState::Waiting,
+        AgentState::Error,
+        AgentState::Limited,
+        AgentState::Done,
+        AgentState::Idle,
+    ] {
+        let hit = screen_hit(Some("pi"), state, "live");
+        assert!(
+            live_wait_supersedes_hook(&rec, hit.as_ref(), None),
+            "{state:?} screen must supersede a looping hook row"
+        );
+    }
+    let hit = screen_hit(Some("pi"), AgentState::Looping, "repeating: Error: x");
+    assert!(!live_wait_supersedes_hook(&rec, hit.as_ref(), None));
+    // Somebody else's screen never supersedes this pane's row.
+    let hit = screen_hit(Some("claude"), AgentState::Idle, "done");
+    assert!(!live_wait_supersedes_hook(&rec, hit.as_ref(), Some("pi")));
+}
+
+#[test]
 fn long_untouched_question_never_decays_to_idle() {
     // The waiting→idle decay is for *prompts* (a bare `>` nobody
     // touches). An explicit question — a blocking picker with the

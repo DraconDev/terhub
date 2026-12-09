@@ -725,8 +725,24 @@ pub(crate) fn live_wait_supersedes_hook(
                     Limited,
                     Retrying | Working | Waiting | Error | Looping | Done | Idle
                 )
+                | (
+                    Looping,
+                    Retrying | Working | Waiting | Error | Limited | Scheduled | Done | Idle
+                )
                 | (Scheduled | Retrying, _)
         )
+}
+
+/// Whether a long-quiet screen has earned a decay to `Idle`.
+///
+/// The screen has not visibly changed for `threshold` seconds, so
+/// whatever the pane was doing has stopped: a spinner that is still
+/// on screen is history, a repetition whose copies no longer grow
+/// is over, and a process with no screen verdict at all has simply
+/// finished the way pi finishes — by printing nothing distinctive.
+/// `0` disables decay.
+pub(crate) fn quiet_decay_due(quiet_for: u64, threshold: u64) -> bool {
+    threshold > 0 && quiet_for >= threshold
 }
 
 /// Live work can outlast `agent_end` (e.g. a detached audit worker).
@@ -1008,8 +1024,7 @@ pub(crate) fn merge_record_owned(
     // demotion can mask it), then promotion.
     if final_state == Working
         && !background_work
-        && quiet_idle_secs > 0
-        && quiet_for >= quiet_idle_secs
+        && quiet_decay_due(quiet_for, quiet_idle_secs)
     {
         final_state = Idle;
         since = match carried {
@@ -1023,6 +1038,40 @@ pub(crate) fn merge_record_owned(
         // exactly one poll and falls back to Working forever. The Idle
         // column already shows the duration; `fallback_summary_for`
         // fills the cell with the last screen line instead.
+        summary = String::new();
+    }
+    // A process with no screen verdict is `Unknown`, and a finished
+    // pi pane is exactly that: pi prints nothing distinctive when a
+    // turn ends, so the pane's last poll before the transcript went
+    // still read `Working` (the spinner) and the next reads
+    // `Unknown` (nothing) — never passing through the Working decay
+    // above, which needs the state to *stay* Working while the
+    // screen quiets. Without this decay a hookless finished pane
+    // sits on `unknown` forever while its idle age climbs. The same
+    // logic as the Working decay applies: stillness that long is
+    // finished, not busy — a streaming agent keeps changing pixels,
+    // which restarts the quiet clock.
+    if final_state == Unknown && quiet_decay_due(quiet_for, quiet_idle_secs) {
+        final_state = Idle;
+        since = match carried {
+            Some(o) if o.state == Idle => o.state_since,
+            _ => now,
+        };
+        summary = String::new();
+    }
+    // A repetition whose screen has gone still is over. The streak
+    // check is stateless — a finished loop's copies sit in the
+    // visible area until new output scrolls them out — so without
+    // this a pane that looped, recovered, and finished keeps
+    // reading `looping` (needs-you, red) over a completed answer.
+    // A live loop keeps printing, which restarts the quiet clock,
+    // so decay only ever lands on loops that actually stopped.
+    if final_state == AgentState::Looping && quiet_decay_due(quiet_for, quiet_idle_secs) {
+        final_state = Idle;
+        since = match carried {
+            Some(o) if o.state == Idle => o.state_since,
+            _ => now,
+        };
         summary = String::new();
     }
     // A completion that stopped being news is idle. The `done` verdict
@@ -1452,6 +1501,17 @@ pub(crate) fn poll_sync_with(
             // means the user prompted, while `agent_end` can fire early.
             // The explicit blocking-question picker below is the one
             // screen verdict strong enough to override it.
+            // How long the screen has been visibly still, judged
+            // against this poll's capture: a changed screen resets
+            // the clock to zero, an unchanged (or uncaptured) one
+            // keeps the carried stillness. The promotions below
+            // must not resurrect a verdict from a screen that
+            // stopped changing long ago.
+            let quiet_for_now = match hash {
+                Some(h) if h != r.screen_hash => 0,
+                _ if r.quiet_since > 0 => now.saturating_sub(r.quiet_since),
+                _ => 0,
+            };
             if r.source == Source::Hook
                 && let Some((state, since, summary)) = hook_idle_promotion(
                     &r,
@@ -1459,6 +1519,15 @@ pub(crate) fn poll_sync_with(
                     proc_hit.as_ref().map(|h| h.agent.as_str()),
                     now,
                 )
+                // A looping verdict over a long-still screen is a
+                // finished loop's scrollback, not a live one: the
+                // repetition check is stateless and keeps matching
+                // copies that stopped growing when the turn ended.
+                // Promoting it would pin the row red over a
+                // completed answer (and undo the demotion below on
+                // the very next poll).
+                && !(state == AgentState::Looping
+                    && quiet_decay_due(quiet_for_now, tune.quiet_idle_secs))
             {
                 r.state = state;
                 r.state_since = since;
@@ -1498,6 +1567,23 @@ pub(crate) fn poll_sync_with(
                     r.stuck_base = None;
                 }
                 r.summary = summary.to_string();
+            }
+            // A screen-promoted `looping` must be able to end. The
+            // hook branch carries state forward, and none of the
+            // promotions above demote: without this the row reads
+            // `looping` until the hook record lapses (30 minutes),
+            // long after the loop recovered and the turn finished
+            // — the screen still shows the streak (stateless check)
+            // but nothing has printed for the whole quiet window.
+            // A live loop keeps printing, which resets the quiet
+            // clock, so this only lands on loops that stopped.
+            if r.state == AgentState::Looping
+                && quiet_decay_due(quiet_for_now, tune.quiet_idle_secs)
+            {
+                r.state = AgentState::Idle;
+                r.state_since = now;
+                r.stuck_base = None;
+                r.summary = String::new();
             }
             // A pane that was paused and is running again must not
             // inherit the freeze's silence: the still-clock measured
