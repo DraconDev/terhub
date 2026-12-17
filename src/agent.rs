@@ -1078,7 +1078,13 @@ pub fn builtin_manifests() -> Vec<Manifest> {
                 "\\[y/n\\]".to_string(),
                 "press enter to (send|confirm)".to_string(),
             ],
-            error: vec!["\\b(?-i:E)rror\\b".to_string(), "\\bfailed\\b".to_string()],
+            // Match a standalone failure report. A completed audit often
+            // says "no ... failed ..." in its transcript, which is not a
+            // live error and must not turn a finished pane red.
+            error: vec![
+                "\\b(?-i:E)rror\\b".to_string(),
+                "^\\s*(?-i:Failed)\\b".to_string(),
+            ],
             limited: vec![
                 "rate limit".to_string(),
                 "usage limit".to_string(),
