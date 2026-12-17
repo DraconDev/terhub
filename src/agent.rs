@@ -4072,6 +4072,14 @@ mod tests {
     }
 
     #[test]
+    fn codex_audit_prose_about_failed_requests_is_not_error() {
+        let m = compiled();
+        let screen = "• Gameplay audit and polish are complete.\n\n  No page errors, console errors, or failed network requests\n\n› Ask Codex to do anything\n  ← for agents · ? for shortcuts\n";
+        let hit = classify_screen(&m, "codex", screen, false, false).expect("codex screen");
+        assert_eq!(hit.state, AgentState::Idle);
+    }
+
+    #[test]
     fn codex_live_status_vetoes_the_visible_idle_composer() {
         let m = compiled();
         for status in [
