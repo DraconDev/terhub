@@ -2333,13 +2333,12 @@ fn bell_override(hit: Option<ScreenHit>, bell: bool) -> Option<ScreenHit> {
             // Working is kept too: the screen says the agent is busy,
             // and the bell cannot argue with that.
             // Claude and Vibe can ring on completion while showing their input box.
-            if !(matches!(h.agent.as_deref(), Some("claude" | "vibe"))
-                && h.state == AgentState::Idle)
-                && matches!(
-                    h.state,
-                    AgentState::Waiting | AgentState::Idle | AgentState::Done
-                )
-            {
+            // An idle composer is already the finished/ready verdict.
+            // tmux bells are sticky and Codex rings on turn completion,
+            // so promoting Idle here turns a completed pane into a false
+            // waiting alert. Real Waiting prompts stay waiting, and Done
+            // banners retain the legacy bell notification.
+            if matches!(h.state, AgentState::Waiting | AgentState::Done) {
                 h.state = AgentState::Waiting;
                 h.summary = format!("🔔 {}", h.summary);
             }
