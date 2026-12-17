@@ -2659,6 +2659,35 @@ fn live_screen_supersedes_a_looping_hook_row() {
 }
 
 #[test]
+fn live_screen_supersedes_a_stale_waiting_hook_row() {
+    use crate::daemon::poll::live_wait_supersedes_hook;
+    let now = 100_000;
+    let mut rec = hook_record(now);
+    rec.agent = "pi".to_string();
+    rec.state = AgentState::Waiting;
+
+    for state in [
+        AgentState::Working,
+        AgentState::Error,
+        AgentState::Limited,
+        AgentState::Scheduled,
+        AgentState::Retrying,
+        AgentState::Done,
+        AgentState::Idle,
+        AgentState::Looping,
+    ] {
+        let hit = screen_hit(Some("pi"), state, "live");
+        assert!(
+            live_wait_supersedes_hook(&rec, hit.as_ref(), None),
+            "{state:?} screen must supersede a stale waiting hook row"
+        );
+    }
+
+    let prompt = screen_hit(Some("pi"), AgentState::Waiting, "Approve? [y/n]");
+    assert!(!live_wait_supersedes_hook(&rec, prompt.as_ref(), None));
+}
+
+#[test]
 fn long_untouched_question_never_decays_to_idle() {
     // The waiting→idle decay is for *prompts* (a bare `>` nobody
     // touches). An explicit question — a blocking picker with the
