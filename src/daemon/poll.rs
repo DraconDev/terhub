@@ -729,6 +729,15 @@ pub(crate) fn live_wait_supersedes_hook(
                     Looping,
                     Retrying | Working | Waiting | Error | Limited | Scheduled | Done | Idle
                 )
+                // A waiting hook is a snapshot of a prompt, not proof
+                // that the prompt is still open. Let a fresh, same-agent
+                // screen verdict replace it when the agent has resumed,
+                // finished, or entered another actionable state. A live
+                // Waiting screen remains authoritative for the prompt.
+                | (
+                    Waiting,
+                    Working | Error | Limited | Scheduled | Retrying | Done | Idle | Looping
+                )
                 | (Scheduled | Retrying, _)
         )
 }
