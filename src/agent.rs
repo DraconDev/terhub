@@ -4057,6 +4057,15 @@ mod tests {
     }
 
     #[test]
+    fn codex_idle_composer_stays_idle_when_tmux_bell_is_sticky() {
+        let m = compiled();
+        let screen = "• Implemented the redesign.\n  Worked for 29m 5s · 4:11 AM\n\n› Ask Codex to do anything\n\n  GPT-6.2-Sol medium · ~/Dev/browser-extensions-shared · Audit Tabmon\n  ← for agents · ? for shortcuts\n";
+        let hit = classify_screen(&m, "codex", screen, true, false).expect("codex screen");
+        assert_eq!(hit.state, AgentState::Idle);
+        assert!(!hit.summary.contains("🔔"));
+    }
+
+    #[test]
     fn codex_live_status_vetoes_the_visible_idle_composer() {
         let m = compiled();
         for status in [
