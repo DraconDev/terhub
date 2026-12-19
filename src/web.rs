@@ -435,21 +435,24 @@ async function refresh() {
     const st = await jget("/api/status");
     document.getElementById("daemon").textContent = "daemon ok";
     const ag = st.agents || [];
-    document.getElementById("counts").textContent = ag.length + " agents · " + st.attention_count + " need you";
     // The wire name is `limited`; the table says `quota`, like the TUI
     // and the CLI. Its style still uses the wire name.
     const isQuestion = (s, summary) => {
-      const text = (summary || "").trim();
+      const text = (summary || "").trim().replace(/^(?:⏸ tty-read · |🔔 |├─ |└─ |│ )+/g, "").trim();
       return s === "waiting" && (/\?\s*[\"'”’)]*\s*$/.test(text)
         || /^(?:your decision is needed|decision needed)\b/i.test(text));
     };
+    const questions = ag.filter(a => isQuestion(a.state, a.summary)).length;
+    const qNote = questions > 0 ? ` (${questions}?)` : "";
+    document.getElementById("counts").textContent = ag.length + " agents · " + st.attention_count + " need you" + qNote;
     const stateText = (s, summary) => s === "limited" ? "quota"
       : isQuestion(s, summary) ? "question" : s;
     const stateClass = (s, summary) => isQuestion(s, summary) ? "question" : s;
     let h = "<table><tr><th>pane</th><th>agent</th><th>state</th><th>for</th><th>session</th><th>summary</th></tr>";
     const now = Math.floor(Date.now()/1000);
     for (const a of ag) {
-      h += `<tr data-p="${esc(a.pane)}" class="${a.pane===sel?"sel":""}"><td>${esc(a.pane)}</td><td>${esc(a.agent)}</td><td class="${esc(stateClass(a.state, a.summary))}">${esc(stateText(a.state, a.summary))}</td><td>${age(now-(a.state_since||now))}</td><td>${esc(a.session)}</td><td>${esc(a.summary)}</td></tr>`;
+      const forText = a.state_since ? age(Math.max(0, now - a.state_since)) : "—";
+      h += `<tr data-p="${esc(a.pane)}" class="${a.pane===sel?"sel":""}"><td>${esc(a.pane)}</td><td>${esc(a.agent)}</td><td class="${esc(stateClass(a.state, a.summary))}">${esc(stateText(a.state, a.summary))}</td><td>${forText}</td><td>${esc(a.session)}</td><td>${esc(a.summary)}</td></tr>`;
     }
     document.getElementById("agents").innerHTML = h + "</table>";
     document.querySelectorAll("#agents tr[data-p]").forEach(tr => tr.onclick = () => { sel = tr.dataset.p; refreshCap(); });

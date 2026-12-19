@@ -304,6 +304,7 @@ fn daemon_hook_snapshot_expire_shutdown() {
         bell: false,
         bell_reason: String::new(),
         stuck_base: None,
+        promo_base: None,
     };
     std::fs::write(
         runtime.join("registry.json"),

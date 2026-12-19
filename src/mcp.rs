@@ -516,6 +516,7 @@ fn agent_json(a: &crate::agent::AgentRecord, now: u64) -> Value {
         "pane": a.pane,
         "agent": a.agent,
         "state": a.state.label(),
+        "display_state": a.display_label(),
         "state_since": a.state_since,
         "waiting_secs": a.waiting_secs(now),
         "session": a.session,
@@ -540,12 +541,17 @@ fn status_text(agents: &[crate::agent::AgentRecord]) -> String {
     let now = crate::agent::now_unix();
     let mut out = String::new();
     for a in agents {
+        let age = if a.state_since > 0 {
+            format!("{}s", a.waiting_secs(now))
+        } else {
+            "—".to_string()
+        };
         out.push_str(&format!(
-            "{} {} {} {}s {} {}\n",
+            "{} {} {} {} {} {}\n",
             a.pane,
             a.agent,
             a.display_label(),
-            a.waiting_secs(now),
+            age,
             a.session,
             a.summary,
         ));
@@ -852,6 +858,7 @@ mod tests {
             bell: false,
             bell_reason: String::new(),
             stuck_base: None,
+            promo_base: None,
         }
     }
 

@@ -724,10 +724,19 @@ fn cmd_status(json: bool) -> i32 {
             .then(a.state_since.cmp(&b.state_since))
     });
     let needy = agents.iter().filter(|a| a.state.needs_attention()).count();
+    let questions = agents
+        .iter()
+        .filter(|a| a.display_label() == "question")
+        .count();
     let idle = agents
         .iter()
         .filter(|a| a.state == terhub::agent::AgentState::Idle)
         .count();
+    let q_note = if questions > 0 {
+        format!(" ({questions}?)")
+    } else {
+        String::new()
+    };
     // Disjoint from needy, so the two read together. Idle stays out at zero.
     let idle_note = if idle > 0 {
         format!(", {idle} idle")
@@ -735,7 +744,7 @@ fn cmd_status(json: bool) -> i32 {
         String::new()
     };
     print_out(&format!(
-        "{} agent(s), {} need you{idle_note}",
+        "{} agent(s), {} need you{q_note}{idle_note}",
         agents.len(),
         needy
     ));
@@ -1200,7 +1209,11 @@ fn cmd_attend(cycle: bool, list: bool) -> i32 {
                 a.pane,
                 a.agent,
                 a.display_label(),
-                fmt_dur(a.waiting_secs(now)),
+                if a.state_since > 0 {
+                    fmt_dur(a.waiting_secs(now))
+                } else {
+                    "—".to_string()
+                },
                 a.session,
                 a.summary,
             ));

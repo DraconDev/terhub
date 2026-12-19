@@ -321,11 +321,19 @@ fn summary_text(rec: Option<&AgentRecord>) -> &str {
         .unwrap_or("—")
 }
 
-/// Attention first, unknowns last.
+/// Attention first, unknowns last. Questions sort ahead of generic waits.
 fn state_rank(rec: Option<&AgentRecord>) -> u8 {
-    match rec.map(|r| r.state) {
-        Some(st) => state_rank_of(st),
-        None => 7,
+    match rec {
+        Some(r) => state_rank_for(r.state, &r.summary),
+        None => 8,
+    }
+}
+
+fn state_rank_for(state: crate::agent::AgentState, summary: &str) -> u8 {
+    if state.display_label_for(summary) == "question" {
+        0
+    } else {
+        state_rank_of(state)
     }
 }
 
@@ -333,20 +341,20 @@ fn state_rank(rec: Option<&AgentRecord>) -> u8 {
 fn state_rank_of(state: crate::agent::AgentState) -> u8 {
     use crate::agent::AgentState;
     match state {
-        AgentState::Waiting => 0,
-        AgentState::Stuck => 1,
-        AgentState::Looping => 1,
-        AgentState::Error => 2,
-        AgentState::Limited => 3,
+        AgentState::Waiting => 1,
+        AgentState::Stuck => 2,
+        AgentState::Looping => 2,
+        AgentState::Error => 3,
+        AgentState::Limited => 4,
         // A deliberately parked pane is worth surfacing above ordinary
         // work in the session indicator. It is quiet, but it is still an
         // explicit operator decision that should not disappear behind a
         // different pane's working state.
-        AgentState::Paused => 4,
-        AgentState::Working => 5,
-        AgentState::Done => 6,
-        AgentState::Idle | AgentState::Scheduled | AgentState::Retrying => 7,
-        AgentState::Unknown => 8,
+        AgentState::Paused => 5,
+        AgentState::Working => 6,
+        AgentState::Done => 7,
+        AgentState::Idle | AgentState::Scheduled | AgentState::Retrying => 8,
+        AgentState::Unknown => 9,
     }
 }
 
@@ -384,6 +392,30 @@ pub(crate) fn is_quiet_shell(rec: Option<&AgentRecord>, activity: u64, now: u64)
 
 fn age_secs(rec: Option<&AgentRecord>, now: u64) -> u64 {
     rec.map(|r| r.waiting_secs(now)).unwrap_or(0)
+}
+
+/// Preserve `state_since`, `last_turn_secs`, and `handle` across native
+/// terminal refreshes so F5 does not reset `For` or wipe `Turn`.
+pub(crate) fn carry_native_clocks(
+    prev: Option<&AgentRecord>,
+    agent: &str,
+    state: crate::agent::AgentState,
+    now: u64,
+) -> (u64, u64, String) {
+    let Some(old) = prev.filter(|o| o.agent.eq_ignore_ascii_case(agent)) else {
+        return (now, 0, String::new());
+    };
+    let state_since = if old.state == state && old.state_since > 0 {
+        old.state_since
+    } else {
+        now
+    };
+    let last_turn_secs = if crate::agent::turn_ended(old.state, state) && old.state_since > 0 {
+        now.saturating_sub(old.state_since)
+    } else {
+        old.last_turn_secs
+    };
+    (state_since, last_turn_secs, old.handle.clone())
 }
 
 /// Last completed turn; 0 (none yet) sinks in the default descending order.
@@ -994,6 +1026,9 @@ impl App {
                         Source::Proc,
                     ),
                 };
+                let prev_native = self.native_agents.iter().find(|a| a.pane == tab.id);
+                let (state_since, last_turn_secs, handle) =
+                    carry_native_clocks(prev_native, &hit.agent, state, now);
                 agents.push(AgentRecord {
                     pane: tab.id.clone(),
                     agent: hit.agent.clone(),
@@ -1004,24 +1039,25 @@ impl App {
                     window: tab.title.clone(),
                     command: command.clone(),
                     updated_at: now,
-                    state_since: now,
+                    state_since,
                     cpu_ticks: snap.subtree_ticks(hit.pid),
                     cpu_still_since: 0,
                     agent_start: hit.start,
-                    last_turn_secs: 0,
+                    last_turn_secs,
                     screen_hash,
                     quiet_since,
                     // Native tabs have no hooks: prompts never land here.
                     last_prompt_at: 0,
                     last_prompt: String::new(),
-                    // Minted below against the daemon's handles (no clash).
-                    handle: String::new(),
+                    // Reused on same-agent carry; minted below when empty.
+                    handle,
                     model: String::new(),
                     ctx_pct: None,
                     reg_pid: 0,
                     bell: false,
                     bell_reason: String::new(),
                     stuck_base: None,
+                    promo_base: None,
                 });
             }
         }
@@ -1275,6 +1311,19 @@ impl App {
             .count()
     }
 
+    /// Visible rows that are asking an explicit question (subset of
+    /// `visible_needy`), so the title separates questions from other alerts.
+    pub fn visible_questions(&self) -> usize {
+        self.filtered
+            .iter()
+            .filter(|p| {
+                self.agents
+                    .get(&p.id)
+                    .is_some_and(|a| a.display_label() == "question")
+            })
+            .count()
+    }
+
     /// Visible agents that finished, plus unclaimed panes quiet past
     /// [`QUIET_SHELL_SECS`]. Disjoint from `visible_needy` (idle never
     /// needs attention), so the two counters together answer "how much is
@@ -1436,10 +1485,13 @@ impl App {
         });
     }
 
-    /// Worst agent state in a session (None = everywhere): the tab dot.
-    /// Unclaimed panes don't vote; with no agent rows there is no dot.
-    pub fn session_worst(&self, session: Option<&str>) -> Option<crate::agent::AgentState> {
-        let mut best: Option<crate::agent::AgentState> = None;
+    /// Worst agent state and summary in a session (None = everywhere): the
+    /// tab dot. Unclaimed panes don't vote; with no agent rows there is no dot.
+    pub fn session_worst_entry(
+        &self,
+        session: Option<&str>,
+    ) -> Option<(crate::agent::AgentState, &str)> {
+        let mut best: Option<(crate::agent::AgentState, &str)> = None;
         for p in &self.panes {
             if session.is_some_and(|s| p.session != s) {
                 continue;
@@ -1449,13 +1501,19 @@ impl App {
             };
             let take = match best {
                 None => true,
-                Some(b) => state_rank_of(rec.state) < state_rank_of(b),
+                Some((b, bs)) => state_rank_for(rec.state, &rec.summary) < state_rank_for(b, bs),
             };
             if take {
-                best = Some(rec.state);
+                best = Some((rec.state, rec.summary.as_str()));
             }
         }
         best
+    }
+
+    /// Worst agent state in a session (None = everywhere): the tab dot.
+    /// Unclaimed panes don't vote; with no agent rows there is no dot.
+    pub fn session_worst(&self, session: Option<&str>) -> Option<crate::agent::AgentState> {
+        self.session_worst_entry(session).map(|(s, _)| s)
     }
 
     /// (panes, needy) per session for the sidebar counts.
@@ -1470,6 +1528,22 @@ impl App {
                 .is_some_and(|a| a.state.needs_attention())
             {
                 e.1 += 1;
+            }
+        }
+        out
+    }
+
+    /// Question count per session so question-only tabs style consistently
+    /// with their light-blue dot and `?` gutter mark.
+    pub fn session_question_counts(&self) -> HashMap<String, usize> {
+        let mut out: HashMap<String, usize> = HashMap::new();
+        for p in &self.panes {
+            if self
+                .agents
+                .get(&p.id)
+                .is_some_and(|a| a.display_label() == "question")
+            {
+                *out.entry(p.session.clone()).or_insert(0) += 1;
             }
         }
         out

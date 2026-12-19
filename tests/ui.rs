@@ -190,6 +190,7 @@ fn title_needy_counts_visible_rows_only() {
         bell: false,
         bell_reason: String::new(),
         stuck_base: None,
+        promo_base: None,
     };
     app.agents.insert("%1".to_string(), rec("%1"));
     app.agents.insert("%2".to_string(), rec("%2"));
@@ -231,6 +232,7 @@ fn title_counts_idle_rows_scoped_to_the_filter() {
         bell: false,
         bell_reason: String::new(),
         stuck_base: None,
+        promo_base: None,
     };
     // Both idle, but the filter (which matches the bash pane) hides one:
     // title must say 1, not 2.
@@ -287,6 +289,7 @@ fn proc_source_and_stuck_state_render() {
             bell: false,
             bell_reason: String::new(),
             stuck_base: None,
+            promo_base: None,
         },
     );
     let lines = render_lines(&mut app, 140, 20);
@@ -327,6 +330,7 @@ fn state_accuracy_marks_and_counts_agree() {
         bell: false,
         bell_reason: String::new(),
         stuck_base: None,
+        promo_base: None,
     };
     let row = |text: &str, id: &str| -> String {
         text.lines()
@@ -445,6 +449,7 @@ fn idle_column_prefers_visible_quiet_over_tmux_activity() {
             bell: false,
             bell_reason: String::new(),
             stuck_base: None,
+            promo_base: None,
         },
     );
     let text = render_lines(&mut app, 140, 20).join("\n");
@@ -494,6 +499,7 @@ fn a_working_row_shows_its_quiet_age_but_is_never_tinted() {
             bell: false,
             bell_reason: String::new(),
             stuck_base: None,
+            promo_base: None,
         },
     );
     let grid = render_grid(&mut app, 140, 20);
@@ -564,6 +570,7 @@ fn waiting_record(pane: &str, session: &str, summary: &str) -> terhub::agent::Ag
         bell: false,
         bell_reason: String::new(),
         stuck_base: None,
+        promo_base: None,
     }
 }
 
@@ -595,6 +602,7 @@ fn idle_record(pane: &str, session: &str, quiet_age: u64, now: u64) -> terhub::a
         bell: false,
         bell_reason: String::new(),
         stuck_base: None,
+        promo_base: None,
     }
 }
 
@@ -696,6 +704,7 @@ fn agent_color_reaches_cells_and_working_rows_stay_untinted() {
             bell: false,
             bell_reason: String::new(),
             stuck_base: None,
+            promo_base: None,
         },
     );
     let grid = render_grid(&mut app, 140, 20);
@@ -795,6 +804,7 @@ fn done_state_renders_in_dim_green_check() {
             bell: false,
             bell_reason: String::new(),
             stuck_base: None,
+            promo_base: None,
         },
     );
     let grid = render_grid(&mut app, 140, 20);
@@ -1080,6 +1090,7 @@ fn preview_title_shows_agent_context() {
             bell: false,
             bell_reason: String::new(),
             stuck_base: None,
+            promo_base: None,
         },
     );
     app.show_preview = true;
@@ -1124,6 +1135,7 @@ fn preview_title_shows_model_and_ctx_strip() {
             bell: false,
             bell_reason: String::new(),
             stuck_base: None,
+            promo_base: None,
         },
     );
     app.show_preview = true;
@@ -1596,8 +1608,26 @@ fn attended_marker_renders_and_yields_to_urgent_marks() {
         .expect("attended row missing");
     assert!(row.contains(SEEN), "visited row wears no check:\n{row}");
 
-    // A pane that still needs you keeps its `!` — the tray counts it,
-    // so the table must not pretend it is handled.
+    // A pane that still needs you keeps its `!` (or `?` for an explicit
+    // question) — the tray counts it, so the table must not pretend it
+    // is handled.
+    let mut app = app_with_panes();
+    app.agents.insert(
+        "%1".to_string(),
+        waiting_record("%1", "alpha", "waiting on input"),
+    );
+    app.attended.insert(
+        "%1".to_string(),
+        ("waiting".to_string(), "waiting on input".to_string()),
+    );
+    let text = render_lines(&mut app, 120, 12).join("\n");
+    let row = text
+        .lines()
+        .find(|l| l.contains("%1"))
+        .expect("needy row missing");
+    assert!(row.contains('!'), "need lost to the check:\n{row}");
+    assert!(!row.contains(SEEN), "check hid the need:\n{row}");
+
     let mut app = app_with_panes();
     app.agents.insert(
         "%1".to_string(),
@@ -1611,9 +1641,9 @@ fn attended_marker_renders_and_yields_to_urgent_marks() {
     let row = text
         .lines()
         .find(|l| l.contains("%1"))
-        .expect("needy row missing");
-    assert!(row.contains('!'), "need lost to the check:\n{row}");
-    assert!(!row.contains(SEEN), "check hid the need:\n{row}");
+        .expect("question row missing");
+    assert!(row.contains('?'), "question lost to the check:\n{row}");
+    assert!(!row.contains(SEEN), "check hid the question:\n{row}");
 
     // A manual mark outranks the automatic one.
     let mut app = app_with_panes();
@@ -1752,6 +1782,7 @@ fn agent_state_renders_in_table() {
             bell: false,
             bell_reason: String::new(),
             stuck_base: None,
+            promo_base: None,
         },
     );
     let lines = render_lines(&mut app, 140, 20);
@@ -1867,6 +1898,7 @@ fn src_and_dir_columns_render() {
             bell: false,
             bell_reason: String::new(),
             stuck_base: None,
+            promo_base: None,
         },
     );
     app.agents.insert(
@@ -1897,6 +1929,7 @@ fn src_and_dir_columns_render() {
             bell: false,
             bell_reason: String::new(),
             stuck_base: None,
+            promo_base: None,
         },
     );
     let lines = render_lines(&mut app, 140, 20);
@@ -2056,6 +2089,7 @@ fn wide_table_fits_long_commands_and_summaries() {
             bell: false,
             bell_reason: String::new(),
             stuck_base: None,
+            promo_base: None,
         },
     );
     let text = render_lines(&mut app, 195, 24).join("\n");
@@ -2095,6 +2129,7 @@ fn title_nudges_hookless_setups() {
             bell: false,
             bell_reason: String::new(),
             stuck_base: None,
+            promo_base: None,
         },
     );
     let text = render_lines(&mut app, 140, 20).join("\n");
@@ -2347,6 +2382,7 @@ fn rec(pane: &str, session: &str, state: terhub::agent::AgentState) -> terhub::a
         bell: false,
         bell_reason: String::new(),
         stuck_base: None,
+        promo_base: None,
     }
 }
 
@@ -2584,6 +2620,7 @@ fn idle_after_response_finished_marks_summary_with_transition_glyph() {
                 bell: false,
                 bell_reason: String::new(),
                 stuck_base: None,
+                promo_base: None,
             },
         );
     }
@@ -2664,6 +2701,7 @@ fn blur_cols_hides_identity_but_keeps_state_readable() {
             bell: false,
             bell_reason: String::new(),
             stuck_base: None,
+            promo_base: None,
         },
     );
     app.refresh_filtered();
@@ -2738,6 +2776,7 @@ fn blur_cols_off_keeps_full_text() {
             bell: false,
             bell_reason: String::new(),
             stuck_base: None,
+            promo_base: None,
         },
     );
     app.refresh_filtered();
@@ -2825,4 +2864,95 @@ fn the_selected_pane_stays_visible_when_the_filter_chip_takes_its_own_row() {
         "the selected pane {last} is below the visible window:\n{}",
         lines.join("\n")
     );
+}
+
+#[test]
+fn question_and_waiting_render_distinctly_in_mark_title_and_dot() {
+    use terhub::agent::{AgentRecord, AgentState, Source};
+    let mut app = app_with(&["qonly", "mixed"]);
+    app.panes = vec![
+        pane("%1", "qonly", "w1", "pi"),
+        pane("%2", "mixed", "w2", "vibe"),
+    ];
+    let now = terhub::agent::now_unix();
+    let mk = |id: &str, agent: &str, summary: &str, session: &str| AgentRecord {
+        pane: id.to_string(),
+        agent: agent.to_string(),
+        state: AgentState::Waiting,
+        source: Source::Proc,
+        summary: summary.to_string(),
+        session: session.to_string(),
+        window: "w".to_string(),
+        command: agent.to_string(),
+        updated_at: now,
+        state_since: now - 60,
+        cpu_ticks: 0,
+        cpu_still_since: 0,
+        agent_start: 0,
+        last_turn_secs: 0,
+        screen_hash: 0,
+        quiet_since: now,
+        last_prompt_at: 0,
+        last_prompt: String::new(),
+        handle: String::new(),
+        model: String::new(),
+        ctx_pct: None,
+        reg_pid: 0,
+        bell: false,
+        bell_reason: String::new(),
+        stuck_base: None,
+        promo_base: None,
+    };
+    app.agents.insert(
+        "%1".to_string(),
+        mk("%1", "pi", "Decision needed — ship it?", "qonly"),
+    );
+    app.agents.insert(
+        "%2".to_string(),
+        mk("%2", "vibe", "waiting on input", "mixed"),
+    );
+    app.refresh_filtered();
+
+    let grid = render_grid(&mut app, 180, 20);
+    let text = grid
+        .iter()
+        .map(|row| row.iter().map(|(s, _, _)| s.as_str()).collect::<String>())
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(text.contains("2 need you (1?)"), "title:\n{text}");
+    assert!(text.contains("question"), "state label:\n{text}");
+    assert!(text.contains("waiting"), "state label:\n{text}");
+
+    // Question row mark is light blue `?`; waiting row mark is red `!`.
+    let q_row = grid
+        .iter()
+        .find(|row| row[1].0 == "?")
+        .expect("question gutter mark");
+    assert_eq!(q_row[1].1, Color::LightBlue);
+    let w_row = grid
+        .iter()
+        .find(|row| row[1].0 == "!")
+        .expect("waiting gutter mark");
+    assert_eq!(w_row[1].1, Color::Red);
+
+    // The `All` and `qonly` tab dots (worst is `question`) are light blue;
+    // the `mixed` tab dot (only `waiting`) is red.
+    let dot_colors: Vec<Color> = grid[0]
+        .iter()
+        .filter(|(s, _, _)| s == "●")
+        .map(|(_, fg, _)| *fg)
+        .collect();
+    assert!(
+        dot_colors.contains(&Color::LightBlue) && dot_colors.contains(&Color::Red),
+        "expected both LightBlue and Red dots on selector bar, got {dot_colors:?}\n{text}"
+    );
+    // Question-only tab (`qonly`) styles its label light blue; `mixed` stays red.
+    let tab_fg = |needle: &str| {
+        let row_text: String = grid[0].iter().map(|(s, _, _)| s.as_str()).collect();
+        let byte_idx = row_text.find(needle).expect("tab missing");
+        let cell_idx = row_text[..byte_idx].chars().count();
+        grid[0][cell_idx].1
+    };
+    assert_eq!(tab_fg("qonly"), Color::LightBlue);
+    assert_eq!(tab_fg("mixed"), Color::Red);
 }

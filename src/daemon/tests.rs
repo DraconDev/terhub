@@ -2056,6 +2056,7 @@ fn hook_record(updated_at: u64) -> AgentRecord {
         bell: false,
         bell_reason: String::new(),
         stuck_base: None,
+        promo_base: None,
     }
 }
 
@@ -2073,6 +2074,17 @@ fn denoise_screen_ignores_spinners_and_counters() {
     // Digit-only semantic steps hide too (the summary comparison in
     // track_quiet_merged catches the classifier-visible ones).
     assert_eq!(denoise_screen("1 failed"), denoise_screen("2 failed"));
+    // Variable-width braille spinner frames padded with spaces must hash identically.
+    let e = "⡖  User input required… (1m28s)\n│ ↑↓/jk navigate │";
+    let f = "⢀⡆ User input required… (1m28s)\n│ ↑↓/jk navigate │";
+    assert_eq!(denoise_screen(e), denoise_screen(f));
+    assert_eq!(screen_hash(e), screen_hash(f));
+    // Duration rollovers (`59s` -> `1m 0s`, `1m` -> `<1m`, `9h 21m` -> `9h 22m`)
+    // must hash identically so ticking timers never reset Idle.
+    assert_eq!(
+        denoise_screen("Elapsed 59s · ◷ loop in 1m · age 9h 21m"),
+        denoise_screen("Elapsed 1m 0s · ◷ loop in <1m · age 9h 22m")
+    );
     // Real changes still differ: new text, new lines, error lines.
     assert_ne!(denoise_screen("ok"), denoise_screen("Error: boom"));
     assert_ne!(denoise_screen("$ "), denoise_screen("done\n$ "));
@@ -2120,6 +2132,48 @@ fn track_quiet_merged_matrix() {
             200
         ),
         (7, 100)
+    );
+    // Clock/countdown ticks in Scheduled, Retrying, Limited, and Working
+    // summaries must not reset Idle, while semantic digit steps still do.
+    for (prev, next, state) in [
+        ("◷ loop in 2m", "◷ loop in <1m", AgentState::Scheduled),
+        (
+            "◷ recovery in 3m 37s",
+            "◷ recovery in 3m 32s",
+            AgentState::Scheduled,
+        ),
+        (
+            "quota · auto-retry in 4m 59s",
+            "quota · auto-retry in 4m 57s",
+            AgentState::Retrying,
+        ),
+        (
+            "quota · resets in 1h23m57s",
+            "quota · resets in 1h23m56s",
+            AgentState::Limited,
+        ),
+        (
+            "● GOAL · working · 0/22 tasks · age 9h 21m",
+            "● GOAL · working · 0/22 tasks · age 9h 22m",
+            AgentState::Working,
+        ),
+    ] {
+        assert_eq!(
+            track_quiet_merged((7, 100), Some(7), prev, next, state, 200),
+            (7, 100),
+            "clock tick reset quiet for {state:?}: {prev:?} -> {next:?}"
+        );
+    }
+    assert_eq!(
+        track_quiet_merged(
+            (7, 100),
+            Some(7),
+            "● GOAL · working · 0/22 tasks · age 9h 21m",
+            "● GOAL · working · 1/22 tasks · age 9h 22m",
+            AgentState::Working,
+            200,
+        ),
+        (7, 200)
     );
 }
 
@@ -2303,6 +2357,7 @@ fn carried(agent: &str, state: AgentState, ticks: u64, still: u64, since: u64) -
         bell: false,
         bell_reason: String::new(),
         stuck_base: None,
+        promo_base: None,
     }
 }
 
@@ -3873,4 +3928,145 @@ fn waiting_clears_stuck_with_fresh_clock() {
     .expect("no record");
     assert_eq!(rec.state, AgentState::Waiting);
     assert_eq!(rec.state_since, now);
+}
+
+#[test]
+fn reconcile_hook_promotion_restores_idle_when_screen_marker_clears() {
+    use crate::daemon::poll::reconcile_hook_promotion;
+    let now = 100_000;
+    let mut r = hook_record(now - 60);
+    r.agent = "pi".to_string();
+    r.state = AgentState::Idle;
+    r.summary = "response finished".to_string();
+    let mut audit = screen_hit(Some("pi"), AgentState::Working, "Audit running");
+    audit.as_mut().unwrap().phase =
+        Some("├─ Audit running · running · detached worker".to_string());
+
+    // Poll 1: detached audit promotes hook Idle -> Working, saving promo_base.
+    reconcile_hook_promotion(
+        &mut r,
+        true,
+        audit.as_ref(),
+        Some("pi"),
+        now,
+        0,
+        QUIET_IDLE_SECS,
+    );
+    assert_eq!(r.state, AgentState::Working);
+    assert_eq!(r.promo_base, Some(AgentState::Idle));
+    assert_eq!(r.state_since, now);
+    assert_eq!(r.summary, "├─ Audit running · running · detached worker");
+
+    // Poll 2: marker still present keeps state_since unchanged.
+    reconcile_hook_promotion(
+        &mut r,
+        true,
+        audit.as_ref(),
+        Some("pi"),
+        now + 30,
+        30,
+        QUIET_IDLE_SECS,
+    );
+    assert_eq!(r.state, AgentState::Working);
+    assert_eq!(r.state_since, now);
+
+    // Capture failure preserves the promoted state until a real screen arrives.
+    reconcile_hook_promotion(
+        &mut r,
+        false,
+        None,
+        Some("pi"),
+        now + 35,
+        35,
+        QUIET_IDLE_SECS,
+    );
+    assert_eq!(r.state, AgentState::Working);
+    assert_eq!(r.promo_base, Some(AgentState::Idle));
+
+    // Poll 3: valid capture no longer shows Audit running -> immediately Idle.
+    reconcile_hook_promotion(
+        &mut r,
+        true,
+        None,
+        Some("pi"),
+        now + 120,
+        10,
+        QUIET_IDLE_SECS,
+    );
+    assert_eq!(r.state, AgentState::Idle);
+    assert_eq!(r.promo_base, None);
+    assert_eq!(r.stuck_base, None);
+    assert_eq!(r.last_turn_secs, 120);
+    assert!(r.summary.is_empty());
+
+    // Re-promoted Working whose screen stays frozen past quiet_idle_secs also decays.
+    reconcile_hook_promotion(
+        &mut r,
+        true,
+        audit.as_ref(),
+        Some("pi"),
+        now + 200,
+        0,
+        QUIET_IDLE_SECS,
+    );
+    assert_eq!(r.state, AgentState::Working);
+    reconcile_hook_promotion(
+        &mut r,
+        true,
+        audit.as_ref(),
+        Some("pi"),
+        now + 200 + QUIET_IDLE_SECS,
+        QUIET_IDLE_SECS,
+        QUIET_IDLE_SECS,
+    );
+    assert_eq!(r.state, AgentState::Idle);
+    assert_eq!(r.promo_base, None);
+
+    // Clearing a stuck promoted row keeps the previous turn duration
+    // instead of recording the stuck interval as turn time.
+    r.last_turn_secs = 42;
+    r.promo_base = Some(AgentState::Idle);
+    r.stuck_base = Some(AgentState::Working);
+    r.state = AgentState::Stuck;
+    r.state_since = now + 500;
+    reconcile_hook_promotion(
+        &mut r,
+        true,
+        None,
+        Some("pi"),
+        now + 900,
+        10,
+        QUIET_IDLE_SECS,
+    );
+    assert_eq!(r.state, AgentState::Idle);
+    assert_eq!(r.promo_base, None);
+    assert_eq!(r.stuck_base, None);
+    assert_eq!(r.last_turn_secs, 42);
+}
+
+#[test]
+fn belled_decision_needed_never_decays_to_idle() {
+    let now = 100_000;
+    let mut old = carried("pi", AgentState::Waiting, 500, now - 4, now - 5_000);
+    old.quiet_since = now - (WAITING_IDLE_SECS + 3_600);
+    let rec = merge_record_owned(
+        Some(&old),
+        false,
+        screen_hit(
+            Some("pi"),
+            AgentState::Waiting,
+            "🔔 Decision needed — Finish the full music-channel production rollout",
+        ),
+        Some(("pi", 500, 100)),
+        &test_pane(),
+        false,
+        now,
+        STUCK_SECS,
+        QUIET_IDLE_SECS,
+        WAITING_IDLE_SECS,
+        DONE_IDLE_SECS,
+    )
+    .expect("no record");
+    assert_eq!(rec.state, AgentState::Waiting);
+    assert_eq!(rec.display_label(), "question");
 }

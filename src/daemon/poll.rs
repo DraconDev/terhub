@@ -162,6 +162,7 @@ pub(crate) fn apply_register(
                     bell: false,
                     bell_reason: String::new(),
                     stuck_base: None,
+                    promo_base: None,
                 },
             );
         }
@@ -453,29 +454,53 @@ pub(crate) fn track_cpu(
     }
 }
 
+/// Collapse ticking duration tokens (`<1m`, `59s`, `1m 30s`, `9h 21m`,
+/// `54min59s`, `1h23m57s`, `2d 09h`) to `<dur>` so clock rollover does
+/// not look like new output in `denoise_screen` or `track_quiet_merged`.
+fn normalize_durations(s: &str) -> String {
+    use std::sync::LazyLock;
+    static DUR: LazyLock<regex::Regex> = LazyLock::new(|| {
+        regex::Regex::new(
+            r"(^|[\s(·])(?:<[0-9]+(?:days?|hrs?|mins?|secs?|[dhms])|(?:[0-9]+(?:days?|hrs?|mins?|secs?|[dhms]))+(?:\s+[0-9]+(?:days?|hrs?|mins?|secs?|[dhms]))*)\b",
+        )
+        .unwrap()
+    });
+    DUR.replace_all(s, "$1<dur>").into_owned()
+}
+
 /// Strip animation noise from a capture before hashing: footer-carousel
 /// lines (`Tip: …`, full-text rotation), braille spinner frames (⠙⠋),
-/// block-element meters (█▆▄), and digit runs (elapsed counters, token
-/// rates, relative times). Without this a spinner redraw restarts the
-/// quiet clock every poll and Idle pegs near zero forever. Digit-only
-/// semantic steps ("1 failed" → "2 failed") hide from the hash too — the
-/// summary comparison in [`track_quiet_merged`] catches the ones the
-/// classifier surfaces.
+/// block-element meters (█▆▄), duration counters (`59s` → `<dur>`), and
+/// digit runs (elapsed counters, token rates, relative times). Horizontal
+/// whitespace runs collapse to one space so variable-width spinner frames
+/// (`⡖  ` vs `⢀⡆ `) hash identically. Digit-only semantic steps
+/// ("1 failed" → "2 failed") hide from the hash too — the summary
+/// comparison in [`track_quiet_merged`] catches the ones the classifier
+/// surfaces.
 pub(crate) fn denoise_screen(s: &str) -> String {
-    let s = crate::agent::strip_tip_lines(s);
+    let s = normalize_durations(&crate::agent::strip_tip_lines(s));
     let mut out = String::with_capacity(s.len());
     let mut in_digits = false;
+    let mut in_hspace = false;
     for c in s.chars() {
         if ('\u{2800}'..='\u{28ff}').contains(&c) || ('\u{2580}'..='\u{259f}').contains(&c) {
+            in_digits = false;
+        } else if c == ' ' || c == '\t' {
+            if !in_hspace {
+                out.push(' ');
+                in_hspace = true;
+            }
             in_digits = false;
         } else if c.is_ascii_digit() {
             if !in_digits {
                 out.push('#');
                 in_digits = true;
             }
+            in_hspace = false;
         } else {
             out.push(c);
             in_digits = false;
+            in_hspace = false;
         }
     }
     out
@@ -506,6 +531,9 @@ pub(crate) fn track_quiet(prev: (u64, u64), hash: Option<u64>, now: u64) -> (u64
 /// "1 failed" → "2 failed" that denoising hides from the hash). A wiped
 /// summary is decay, not activity, and stuck rows are exempt outright —
 /// their "no cpu for {dur}" ticker would otherwise read fresh forever.
+/// Clock/countdown ticks in Scheduled/Retrying/Limited/Working summaries
+/// (`◷ loop in 2m` → `1m` → `<1m`, `◷ recovery in 3m 37s`, `age 9h 21m`)
+/// are normalized out so ticking timers never peg Idle near zero.
 pub(crate) fn track_quiet_merged(
     prev: (u64, u64),
     hash: Option<u64>,
@@ -515,11 +543,18 @@ pub(crate) fn track_quiet_merged(
     now: u64,
 ) -> (u64, u64) {
     let (h, q) = track_quiet(prev, hash, now);
-    if state != AgentState::Stuck && !new_summary.is_empty() && new_summary != carried_summary {
-        (h, now)
-    } else {
-        (h, q)
+    if state == AgentState::Stuck || new_summary.is_empty() {
+        return (h, q);
     }
+    let changed = if matches!(
+        state,
+        AgentState::Scheduled | AgentState::Retrying | AgentState::Limited | AgentState::Working
+    ) {
+        normalize_durations(new_summary) != normalize_durations(carried_summary)
+    } else {
+        new_summary != carried_summary
+    };
+    if changed { (h, now) } else { (h, q) }
 }
 
 /// Post-merge quiet update: the poller's verbatim step. A screen change
@@ -799,6 +834,87 @@ pub(crate) fn hook_idle_promotion(
         hit.summary.clone()
     };
     Some((hit.state, now, summary))
+}
+
+/// Reconcile a hook `Idle` record with screen-derived promotions so a
+/// transient detached audit/subagent/loop cannot latch under hook
+/// authority after its screen marker vanishes or goes quiet.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn reconcile_hook_promotion(
+    r: &mut AgentRecord,
+    screen_captured: bool,
+    screen_hit: Option<&ScreenHit>,
+    proc_agent: Option<&str>,
+    now: u64,
+    quiet_for_now: u64,
+    quiet_idle_secs: u64,
+) {
+    if r.source != Source::Hook {
+        return;
+    }
+    let is_bg_work = |hit: Option<&ScreenHit>, agent: &str| {
+        matches!(agent, "vibe" | "gemini")
+            && hit.is_some_and(|h| {
+                h.agent.as_deref() == Some(agent)
+                    && h.state == AgentState::Working
+                    && h.phase.is_some()
+            })
+    };
+    let stale_for = |state: AgentState| {
+        quiet_decay_due(quiet_for_now, quiet_idle_secs)
+            && (state == AgentState::Looping
+                || (state == AgentState::Working && !is_bg_work(screen_hit, &r.agent)))
+    };
+
+    if let Some(base) = r.promo_base {
+        // Without a fresh capture we cannot tell whether the promoted
+        // evidence is still on screen; wait for the next poll.
+        if !screen_captured {
+            return;
+        }
+        let mut probe = r.clone();
+        probe.state = base;
+        let current = r.stuck_base.unwrap_or(r.state);
+        match hook_idle_promotion(&probe, screen_hit, proc_agent, now)
+            .filter(|(state, _, _)| !stale_for(*state))
+        {
+            Some((state, _, summary)) if state == current => {
+                if r.stuck_base.is_none() {
+                    r.summary = summary;
+                }
+            }
+            Some((state, since, summary)) => {
+                if r.stuck_base.is_none() && crate::agent::turn_ended(current, state) {
+                    r.last_turn_secs = now.saturating_sub(r.state_since);
+                }
+                r.state = state;
+                r.state_since = since;
+                r.stuck_base = None;
+                r.summary = summary;
+            }
+            None => {
+                if r.stuck_base.is_none() && crate::agent::turn_ended(current, base) {
+                    r.last_turn_secs = now.saturating_sub(r.state_since);
+                }
+                r.state = base;
+                r.state_since = now;
+                r.stuck_base = None;
+                r.promo_base = None;
+                r.summary = String::new();
+            }
+        }
+        return;
+    }
+
+    if let Some((state, since, summary)) = hook_idle_promotion(r, screen_hit, proc_agent, now)
+        && !stale_for(state)
+    {
+        r.promo_base = Some(r.state);
+        r.state = state;
+        r.state_since = since;
+        r.stuck_base = None;
+        r.summary = summary;
+    }
 }
 
 /// Reset-each-pass bell evidence: mirror this poll's tmux bell flag onto
@@ -1200,6 +1316,7 @@ pub(crate) fn merge_record_owned(
         bell_reason: String::new(),
         // Merge re-derives state every poll: no trip base survives it.
         stuck_base: None,
+        promo_base: None,
     })
 }
 
@@ -1475,21 +1592,31 @@ pub(crate) fn poll_sync_with(
                         .and_then(|hit| hit.agent.as_ref())
                         .is_some_and(|agent| !agent.eq_ignore_ascii_case(&rec.agent)))
         });
+        let legacy_claude_idle = old.filter(|rec| {
+            rec.source == Source::Hook
+                && rec.agent == "claude"
+                && rec.state == AgentState::Waiting
+                && rec.summary == crate::hooks::CLAUDE_IDLE_NOTIFICATION
+        });
+        let effective_old = legacy_claude_idle.map(|rec| {
+            let mut eff = rec.clone();
+            eff.state = AgentState::Idle;
+            eff
+        });
+        let supersede_target = effective_old.as_ref().or(old);
         if let Some(rec) = old
             && matches!(rec.source, Source::Hook | Source::Manual)
             && !replaced_by_live_agent
-            && !live_wait_supersedes_hook(
-                rec,
-                screen_hit.as_ref(),
-                proc_hit.as_ref().map(|h| h.agent.as_str()),
-            )
+            && !supersede_target.is_some_and(|t| {
+                live_wait_supersedes_hook(
+                    t,
+                    screen_hit.as_ref(),
+                    proc_hit.as_ref().map(|h| h.agent.as_str()),
+                )
+            })
         {
             let mut r = rec.clone();
-            if r.source == Source::Hook
-                && r.agent == "claude"
-                && r.state == AgentState::Waiting
-                && r.summary == crate::hooks::CLAUDE_IDLE_NOTIFICATION
-            {
+            if legacy_claude_idle.is_some() {
                 r.state = AgentState::Idle;
                 r.summary = "response finished".to_string();
             }
@@ -1521,28 +1648,15 @@ pub(crate) fn poll_sync_with(
                 _ if r.quiet_since > 0 => now.saturating_sub(r.quiet_since),
                 _ => 0,
             };
-            if r.source == Source::Hook
-                && let Some((state, since, summary)) = hook_idle_promotion(
-                    &r,
-                    screen_hit.as_ref(),
-                    proc_hit.as_ref().map(|h| h.agent.as_str()),
-                    now,
-                )
-                // A looping verdict over a long-still screen is a
-                // finished loop's scrollback, not a live one: the
-                // repetition check is stateless and keeps matching
-                // copies that stopped growing when the turn ended.
-                // Promoting it would pin the row red over a
-                // completed answer (and undo the demotion below on
-                // the very next poll).
-                && !(state == AgentState::Looping
-                    && quiet_decay_due(quiet_for_now, tune.quiet_idle_secs))
-            {
-                r.state = state;
-                r.state_since = since;
-                r.stuck_base = None;
-                r.summary = summary;
-            }
+            reconcile_hook_promotion(
+                &mut r,
+                screen.is_some(),
+                screen_hit.as_ref(),
+                proc_hit.as_ref().map(|h| h.agent.as_str()),
+                now,
+                quiet_for_now,
+                tune.quiet_idle_secs,
+            );
             // Lifecycle hooks know that a turn is waiting but often only
             // send the generic `waiting on custom` summary. A question
             // picker is stronger evidence than `turn_start`: it blocks

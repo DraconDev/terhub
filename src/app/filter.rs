@@ -76,4 +76,4 @@ pub(crate) fn pane_matches_excludes(p: &Pane, rec: Option<&AgentRecord>, tokens:
 /// shorthands the table itself never explains. Ordered so the marks
 /// come first — a narrow terminal truncates the tail, never the
 /// characters the user asked about.
-pub(crate) const LEGEND: &str = "legend: !=needs you · +=marked · *=active pane (multi-pane window) · ✓=seen via jump/attend · ●/○=attached (top bar) · Src hook/proc/scr · For=in this state · Turn=last finished turn · Idle=since screen changed · Activity=output/tick";
+pub(crate) const LEGEND: &str = "legend: ?=question · !=needs you · +=marked · *=active pane (multi-pane window) · ✓=seen via jump/attend · ●/○=attached (top bar) · Src hook/proc/scr · For=in this state · Turn=last finished turn · Idle=since screen changed · Activity=output/tick";

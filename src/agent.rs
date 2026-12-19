@@ -1738,7 +1738,7 @@ fn vibe_loop_countdown(line: &str) -> Option<&str> {
 /// GLLA's parked GOAL box publishes a recovery timer instead of looping.
 fn pi_recovery_timer(line: &str) -> Option<String> {
     static TIMER: std::sync::LazyLock<Regex> = std::sync::LazyLock::new(|| {
-        Regex::new(r"(?:^|\s|· )next:\s*recovery timer armed\s*·\s*(in\s+[0-9]+[dhms](?:\s+[0-9]+[dhms])*)(?:\s*$|\s*·)")
+        Regex::new(r"(?:^|\s|· )next:\s*recovery timer armed\s*·\s*(in\s+(?:<)?[0-9]+[dhms](?:\s+[0-9]+[dhms])*)(?:\s*$|\s*·)")
             .unwrap()
     });
     let clock = TIMER.captures(line)?.get(1)?.as_str();
@@ -1839,13 +1839,20 @@ fn repeated_content_from(screen: &str, visible: usize, start: usize) -> Option<S
 }
 
 /// Strip terhub's own summary annotation prefixes (`🔔 `, `⏸ tty-read · `)
-/// so semantic checks inspect the underlying message rather than the badge.
+/// and leading tree connectors (`├─ `, `└─ `, `│ `) so semantic checks
+/// inspect the underlying message rather than the badge or box art.
 fn strip_summary_annotations(mut s: &str) -> &str {
     loop {
         let trimmed = s.trim_start();
         if let Some(rest) = trimmed.strip_prefix("⏸ tty-read · ") {
             s = rest;
         } else if let Some(rest) = trimmed.strip_prefix("🔔 ") {
+            s = rest;
+        } else if let Some(rest) = trimmed
+            .strip_prefix("├─ ")
+            .or_else(|| trimmed.strip_prefix("└─ "))
+            .or_else(|| trimmed.strip_prefix("│ "))
+        {
             s = rest;
         } else {
             return trimmed;
@@ -1934,7 +1941,11 @@ fn question_from_menu(lines: &[&str], waiting_at: usize) -> Option<String> {
 
 fn is_choice_line(line: &str) -> bool {
     let line = line.trim_start();
-    let line = line.strip_prefix("❯ ").unwrap_or(line);
+    let line = line
+        .strip_prefix("❯ ")
+        .or_else(|| line.strip_prefix("› "))
+        .or_else(|| line.strip_prefix("> "))
+        .unwrap_or(line);
     // muse marks the *selected* option with `⟩`, the others with plain
     // indentation, so the picked line carries the caret instead of a
     // leading number.
@@ -5750,6 +5761,129 @@ esc to cancel  Gemini 3.8 Flash · high · 1 task(s) · /tasks
         let got = classify_screen(&m, "claude", screen, false, false)
             .expect("claude footer shell count must classify");
         assert_eq!(got.state, AgentState::Working, "{got:?}");
+    }
+
+    #[test]
+    fn belled_or_parked_decision_needed_stays_question() {
+        for summary in [
+            "Decision needed — Finish the rollout",
+            "🔔 Decision needed — Finish the rollout",
+            "⏸ tty-read · Decision needed — Finish the rollout",
+            "⏸ tty-read · 🔔 Your decision is needed — Choose a lane",
+            "├─ decision needed — your call unblocks this",
+            "🔔 Approve?",
+        ] {
+            assert_eq!(
+                AgentState::Waiting.display_label_for(summary),
+                "question",
+                "summary={summary:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn vibe_boxed_question_picker_extracts_question_not_footer() {
+        let m = compiled();
+        let screen = concat!(
+            "■ Asking How should the /deals expansion loop run?\n",
+            "⠦  User input required… (1m28s)     Ctrl+X to navigate\n",
+            "┌──────────────────────────────────────────────────────────────────────────────────────────┐\n",
+            "│ How should the /deals expansion loop run now that all achievable evidence targets are exhausted? │\n",
+            "│ Runs 30–33 completed the remaining evidence work.                                        │\n",
+            "│                                                                                          │\n",
+            "│   1. Pause until new target (Recommended) - Cancel the 30s loop.                         │\n",
+            "│   2. Slow to 5 minutes - Keep the loop alive.                                            │\n",
+            "│   3. Keep 30 seconds - Leave the loop unchanged.                                         │\n",
+            "│   4. Type your answer...                                                                 │\n",
+            "│                                                                                          │\n",
+            "│ ↑↓/jk navigate  Enter select  Esc cancel                                                 │\n",
+            "└──────────────────────────────────────────────────────────────────────────────────────────┘\n",
+            "~/Dev/dracon-platform/web/deals\n",
+        );
+        let hit = classify_screen(&m, "vibe", screen, true, false).expect("vibe picker");
+        assert_eq!(hit.state, AgentState::Waiting);
+        assert_eq!(hit.state.display_label_for(&hit.summary), "question");
+        assert!(!hit.summary.contains("↑↓/jk navigate"), "{}", hit.summary);
+        assert!(!hit.summary.contains('│'), "{}", hit.summary);
+        assert!(hit.summary.ends_with('?'), "{}", hit.summary);
+    }
+
+    #[test]
+    fn glla_paused_decision_box_surfaces_deep_decision_heading() {
+        let m = compiled();
+        let screen = concat!(
+            " Decision needed — Execute the four-part GSC recovery plan for dracon.uk · provider error\n",
+            "\n",
+            " → Authorize the bucket promote (recommended)\n",
+            "   Tweak the objective to defer item 4\n",
+            "   Leave it paused\n",
+            "\n",
+            " ↑↓ navigate  enter select  escape/ctrl+c cancel\n",
+            "\n",
+            "────────────────────────────────────────────────────────\n",
+            "⏸ Execute the four-part GSC recovery plan · paused · total 3h 37m\n",
+            "├─ lifecycle: safely parked · owner: user decision · queue empty\n",
+            "│  last host activity 0s ago · next: user decision → /goal decide\n",
+            "├─ decision needed — your call unblocks this\n",
+            "├─ provider error\n",
+            "├─ saved — 103k tok spent\n",
+            "│  Pick option 1\n",
+            "│  1. Authorize the bucket promote\n",
+            "│  2. Tweak the objective\n",
+            "├─ 3. Leave it paused\n",
+            "├─ audits: 1 review\n",
+            "└─ more: /glla status\n",
+            "~/Dev/dracon-platform (main)\n",
+            "↑1.0M ↓423k\n",
+            "fallback: on (chain=0)\n",
+        );
+        let hit = classify_screen(&m, "pi", screen, false, false).expect("deep decision box");
+        assert_eq!(hit.state, AgentState::Waiting);
+        assert_eq!(hit.state.display_label_for(&hit.summary), "question");
+        assert!(
+            hit.summary.starts_with("Decision needed — "),
+            "{}",
+            hit.summary
+        );
+    }
+
+    #[test]
+    fn pi_recovery_timer_armed_is_scheduled_not_looping_or_error() {
+        let m = compiled();
+        let err = "Error: no_accounts: No available accounts. Service is operating in degraded mode: all upstream accounts are unavailable\n";
+        let screen = format!(
+            "{err}{err}{err}{err}\n\
+● GOAL · paused by GLLA · RETRY ARMED · 3/4 tasks\n\
+├─ retry: same model 10/10 · codex-pool/gpt-6.3-astra\n\
+├─ fallback: no untried permitted candidate\n\
+├─ lifecycle: safely parked · owner: main-model recovery · queue empty\n\
+│  last host activity 5m 37s ago · next: recovery timer armed · in 24m 22s\n\
+├─ why: main model transient — no_accounts: No available accounts\n\
+└─ details: /glla status\n\
+~/Dev/dracon-platform/web/games/wip/bladeandblast (main)\n\
+↑6.7M ↓179k\n\
+fallback: on (chain=0, idx=off-chain)\n"
+        );
+        let hit = classify_screen(&m, "pi", &screen, false, false).expect("pi recovery timer");
+        assert_eq!(hit.state, AgentState::Scheduled, "{hit:?}");
+        assert!(!hit.state.needs_attention());
+        assert_eq!(hit.summary, "◷ recovery in 24m 22s");
+
+        // A live turn below the timer still wins as Working.
+        let resumed = format!("{screen}── ⠙ Working ──\n");
+        let hit = classify_screen(&m, "pi", &resumed, false, false).expect("resumed");
+        assert_eq!(hit.state, AgentState::Working, "{hit:?}");
+
+        // A fresh Error below the timer still wins as Error.
+        let failed = format!("{screen}Error: fatal crash\n");
+        let hit = classify_screen(&m, "pi", &failed, false, false).expect("failed");
+        assert_eq!(hit.state, AgentState::Error, "{hit:?}");
+
+        // Sub-minute recovery countdown (`in <1m`) matches too.
+        let soon = screen.replace("in 24m 22s", "in <1m");
+        let hit = classify_screen(&m, "pi", &soon, false, false).expect("sub-minute recovery");
+        assert_eq!(hit.state, AgentState::Scheduled, "{hit:?}");
+        assert_eq!(hit.summary, "◷ recovery in <1m");
     }
 }
 

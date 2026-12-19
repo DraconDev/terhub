@@ -110,6 +110,14 @@ pub fn peek_report(
         .iter()
         .filter(|r| r.agent.as_ref().is_some_and(|a| a.state.needs_attention()))
         .count();
+    let questions = rows
+        .iter()
+        .filter(|r| {
+            r.agent
+                .as_ref()
+                .is_some_and(|a| a.display_label() == "question")
+        })
+        .count();
     let idle = rows
         .iter()
         .filter(|r| {
@@ -118,13 +126,18 @@ pub fn peek_report(
                 .is_some_and(|a| a.state == AgentState::Idle)
         })
         .count();
+    let q_note = if questions > 0 {
+        format!(" ({questions}?)")
+    } else {
+        String::new()
+    };
     let idle_note = if idle > 0 {
         format!(", {idle} idle")
     } else {
         String::new()
     };
     let mut out =
-        format!("{session}:{window} — {total_panes} pane(s), {needy} need you{idle_note}\n");
+        format!("{session}:{window} — {total_panes} pane(s), {needy} need you{q_note}{idle_note}\n");
     let mut newest: Option<(&str, u64)> = None;
     for row in rows {
         let mark = if row.pane.active { "*" } else { " " };
@@ -132,7 +145,11 @@ pub fn peek_report(
             Some(a) => (
                 a.agent.clone(),
                 a.display_label().to_string(),
-                fmt_dur(a.waiting_secs(now)),
+                if a.state_since > 0 {
+                    fmt_dur(a.waiting_secs(now))
+                } else {
+                    "—".to_string()
+                },
                 truncate(&a.summary, 40),
             ),
             None => (
@@ -143,7 +160,7 @@ pub fn peek_report(
             ),
         };
         out.push_str(&format!(
-            "[{}] {}{}  {:<8} {:<7} {:<4} {:<9} {}\n",
+            "[{}] {}{}  {:<8} {:<9} {:<4} {:<9} {}\n",
             row.digit, mark, row.pane.id, agent, state, age, row.pane.command, summary,
         ));
         // Last prompt under its row, so the eye keeps row context.
@@ -186,7 +203,11 @@ pub fn status_line(snapshot: &[AgentRecord], pane: Option<&str>) -> String {
     match pane {
         Some(id) => match snapshot.iter().find(|a| a.pane == id) {
             Some(a) => {
-                let age = fmt_dur(a.waiting_secs(now_unix()));
+                let age = if a.state_since > 0 {
+                    fmt_dur(a.waiting_secs(now_unix()))
+                } else {
+                    "—".to_string()
+                };
                 format!("{}:{} {}", a.agent, a.display_label(), age)
             }
             None => "terhub: -".to_string(),
@@ -196,6 +217,10 @@ pub fn status_line(snapshot: &[AgentRecord], pane: Option<&str>) -> String {
                 .iter()
                 .filter(|a| a.state.needs_attention())
                 .count();
+            let questions = snapshot
+                .iter()
+                .filter(|a| a.display_label() == "question")
+                .count();
             // Idle is disjoint from needy, so the two counters read
             // together: how much is blocked vs. how much is finished.
             // Omitted at zero — a quiet fleet shouldn't grow the line.
@@ -203,13 +228,18 @@ pub fn status_line(snapshot: &[AgentRecord], pane: Option<&str>) -> String {
                 .iter()
                 .filter(|a| a.state == AgentState::Idle)
                 .count();
+            let q_note = if questions > 0 {
+                format!(" ({questions}?)")
+            } else {
+                String::new()
+            };
             let idle_note = if idle > 0 {
                 format!(" · {idle} idle")
             } else {
                 String::new()
             };
             if needy > 0 {
-                format!("◉ {needy} need you{idle_note}")
+                format!("◉ {needy} need you{q_note}{idle_note}")
             } else {
                 format!("◎ {} agent(s){idle_note}", snapshot.len())
             }
@@ -222,7 +252,7 @@ pub fn status_line(snapshot: &[AgentRecord], pane: Option<&str>) -> String {
 /// clocks read `—`, mirroring the table.
 pub fn status_table(agents: &[AgentRecord], now: u64) -> String {
     let mut out = String::from(
-        "PANE  HANDLE       AGENT    STATE    SRC  FOR   TURN  IDLE  SESSION   SUMMARY\n",
+        "PANE  HANDLE       AGENT    STATE     SRC  FOR   TURN  IDLE  SESSION   SUMMARY\n",
     );
     for a in agents {
         let src = match a.source {
@@ -230,6 +260,11 @@ pub fn status_table(agents: &[AgentRecord], now: u64) -> String {
             Source::Proc => "proc",
             Source::Manual => "man",
             Source::Screen => "scr",
+        };
+        let age = if a.state_since == 0 {
+            "—".to_string()
+        } else {
+            fmt_dur(a.waiting_secs(now))
         };
         let turn = if a.last_turn_secs == 0 {
             "—".to_string()
@@ -247,13 +282,13 @@ pub fn status_table(agents: &[AgentRecord], now: u64) -> String {
             &a.handle
         };
         out.push_str(&format!(
-            "{:<5} {:<12} {:<8} {:<8} {:<4} {:<5} {:<5} {:<5} {:<9} {}\n",
+            "{:<5} {:<12} {:<8} {:<9} {:<4} {:<5} {:<5} {:<5} {:<9} {}\n",
             a.pane,
             truncate(handle, 12),
             a.agent,
             a.display_label(),
             src,
-            fmt_dur(a.waiting_secs(now)),
+            age,
             turn,
             idle,
             a.session,
@@ -431,15 +466,22 @@ mod tests {
         let mut lines = table.lines();
         assert_eq!(
             lines.next().unwrap(),
-            "PANE  HANDLE       AGENT    STATE    SRC  FOR   TURN  IDLE  SESSION   SUMMARY"
+            "PANE  HANDLE       AGENT    STATE     SRC  FOR   TURN  IDLE  SESSION   SUMMARY"
         );
         assert_eq!(
             lines.next().unwrap(),
-            "%1    @claude-s    claude   working  hook 5m    1m    1m    s         building"
+            "%1    @claude-s    claude   working   hook 5m    1m    1m    s         building"
         );
         // Unknown clocks read as dashes, like the TUI table.
         let row2 = lines.next().unwrap();
         assert!(row2.contains('—'), "{row2}");
+        // `scheduled` (9 chars) keeps a space before SRC, and state_since=0 renders `—`.
+        let mut sched = rec("%3", AgentState::Scheduled, 0);
+        sched.summary = "◷ loop in 5m".to_string();
+        let sched_table = status_table(&[sched], now);
+        let sched_row = sched_table.lines().nth(1).unwrap();
+        assert!(sched_row.contains("scheduled scr "), "{sched_row}");
+        assert!(sched_row.contains("scr  —"), "{sched_row}");
     }
 
     #[test]
@@ -494,6 +536,7 @@ mod tests {
             bell: false,
             bell_reason: String::new(),
             stuck_base: None,
+            promo_base: None,
         }
     }
 
@@ -641,6 +684,19 @@ mod tests {
             "{}",
             status_line(&busy, None)
         );
+        // Questions count inside `need you` as `(N?)`, and state_since=0 renders `—`.
+        let mut q = rec("%3", AgentState::Waiting, 0);
+        q.summary = "Approve deploy?".to_string();
+        let qline = status_line(&[q.clone()], None);
+        assert!(qline.contains("1 need you (1?)"), "{qline}");
+        assert_eq!(status_line(&[q.clone()], Some("%3")), "claude:question —");
+        let rows = peek_rows(
+            vec![crate::tmux::Pane::test("%3", "w", "pi")],
+            &HashMap::from([("%3".to_string(), q)]),
+        );
+        let report = peek_report("s", "w", &rows, 1, 10_000);
+        assert!(report.contains("1 need you (1?)"), "{report}");
+        assert!(report.contains("question  —"), "{report}");
     }
 
     #[test]

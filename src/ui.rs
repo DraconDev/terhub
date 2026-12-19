@@ -776,22 +776,41 @@ pub fn row_mark(
     }
 }
 
+/// Gutter mark including the `question` distinction: `?` marks an open
+/// blocking question while `!` marks every other needs-you state.
+pub fn row_mark_for(
+    is_question: bool,
+    is_needy: bool,
+    marked: bool,
+    active: bool,
+    panes_in_window: usize,
+    attended: bool,
+) -> &'static str {
+    if is_question {
+        "?"
+    } else {
+        row_mark(is_needy, marked, active, panes_in_window, attended)
+    }
+}
+
+struct SelectorSegment {
+    mark: String,
+    name: String,
+    counts: String,
+    attached: bool,
+    all_questions: bool,
+    dot: Option<(crate::agent::AgentState, bool)>,
+}
+
 /// One selector segment's parts: (marker, name, counts, attached, dot).
-/// The dot is the session's worst live state; idle/unknown-only tabs
-/// stay dotless so the bar reads as an exception list, not wallpaper.
-fn selector_segments(
-    app: &App,
-) -> Vec<(
-    String,
-    String,
-    String,
-    bool,
-    Option<crate::agent::AgentState>,
-)> {
+/// The dot is the session's worst live state plus whether it is a question;
+/// idle/unknown-only tabs stay dotless so the bar reads as an exception list,
+/// not wallpaper.
+fn selector_segments(app: &App) -> Vec<SelectorSegment> {
     use crate::agent::AgentState;
-    let dot = |worst: Option<AgentState>| match worst {
-        Some(
-            AgentState::Waiting
+    let dot = |worst: Option<(AgentState, &str)>| match worst {
+        Some((
+            state @ (AgentState::Waiting
             | AgentState::Stuck
             | AgentState::Looping
             | AgentState::Error
@@ -799,11 +818,14 @@ fn selector_segments(
             | AgentState::Working
             | AgentState::Scheduled
             | AgentState::Retrying
-            | AgentState::Paused,
-        ) => worst,
+            | AgentState::Paused),
+            summary,
+        )) => Some((state, state.display_label_for(summary) == "question")),
         _ => None,
     };
     let counts = app.session_counts();
+    let q_counts = app.session_question_counts();
+    let total_questions: usize = q_counts.values().sum();
     let mut rows = Vec::with_capacity(app.sessions.len() + 1);
     let (total, total_needy) = app.all_pane_counts();
     let all_counts = if total_needy > 0 {
@@ -811,28 +833,31 @@ fn selector_segments(
     } else {
         format!("({total})")
     };
-    rows.push((
-        "".to_string(),
-        "All".to_string(),
-        all_counts,
-        false,
-        dot(app.session_worst(None)),
-    ));
+    rows.push(SelectorSegment {
+        mark: String::new(),
+        name: "All".to_string(),
+        counts: all_counts,
+        attached: false,
+        all_questions: total_needy > 0 && total_questions == total_needy,
+        dot: dot(app.session_worst_entry(None)),
+    });
     for s in &app.sessions {
         let (panes, needy) = counts.get(&s.name).copied().unwrap_or((0, 0));
+        let questions = q_counts.get(&s.name).copied().unwrap_or(0);
         let count_text = if needy > 0 {
             format!("({panes}·{needy}!)")
         } else {
             format!("({panes})")
         };
         let mark = if s.attached { "●" } else { "○" };
-        rows.push((
-            mark.to_string(),
-            s.name.clone(),
-            count_text,
-            s.attached,
-            dot(app.session_worst(Some(&s.name))),
-        ));
+        rows.push(SelectorSegment {
+            mark: mark.to_string(),
+            name: s.name.clone(),
+            counts: count_text,
+            attached: s.attached,
+            all_questions: needy > 0 && questions == needy,
+            dot: dot(app.session_worst_entry(Some(&s.name))),
+        });
     }
     rows
 }
@@ -867,7 +892,13 @@ fn render_selector(
     const FLAG: usize = 2;
     const SEP: usize = 3;
     let seg_width = |i: usize| {
-        let (mark, name, counts, _, dot) = &segs[i];
+        let SelectorSegment {
+            mark,
+            name,
+            counts,
+            dot,
+            ..
+        } = &segs[i];
         // Truncate first, then blur the truncated name: the fill must
         // match the width the live tab would take (20 chars, ellipsis
         // when longer), so the scroll window math is identical whether
@@ -917,7 +948,14 @@ fn render_selector(
     }
     let mut used = (x - area.x) as usize + 2; // room for a possible " ›"
     for (offset, i) in (start..segs.len()).enumerate() {
-        let (mark, name, counts, attached, dot) = &segs[i];
+        let SelectorSegment {
+            mark,
+            name,
+            counts,
+            attached,
+            all_questions,
+            dot,
+        } = &segs[i];
         // Same truncate-then-blur contract as the width closure above,
         // so a tab's rendered width equals the width the scroll window
         // reserved for it — the bar never reflows on the toggle.
@@ -944,15 +982,22 @@ fn render_selector(
         } else {
             Style::default()
         };
-        let overlay = if needy {
+        let overlay = if *all_questions {
+            question_style()
+        } else if needy {
             Style::default().fg(Color::Red).add_modifier(Modifier::BOLD)
         } else {
             pal.dim
         };
         // Selected keeps its background; the overlay only sets fg/flags.
         spans.push(Span::styled(text, base.patch(overlay)));
-        if let Some(worst) = dot {
-            spans.push(Span::styled(" ●", base.patch(state_style(*worst, pal))));
+        if let Some((worst, is_q)) = dot {
+            let dot_style = if *is_q {
+                question_style()
+            } else {
+                state_style(*worst, pal)
+            };
+            spans.push(Span::styled(" ●", base.patch(dot_style)));
         }
         rects.push(Rect {
             x,
@@ -1004,14 +1049,18 @@ fn state_style(state: crate::agent::AgentState, pal: &Palette) -> Style {
     }
 }
 
+fn question_style() -> Style {
+    Style::default()
+        .fg(Color::LightBlue)
+        .add_modifier(Modifier::BOLD)
+}
+
 /// State style with the summary-sensitive display distinction. A specific
 /// question stays an attention row, but blue separates it from the red
 /// states that say "something went wrong" or "quota is blocked".
 fn state_style_for(state: crate::agent::AgentState, summary: &str, pal: &Palette) -> Style {
     if state.display_label_for(summary) == "question" {
-        Style::default()
-            .fg(Color::LightBlue)
-            .add_modifier(Modifier::BOLD)
+        question_style()
     } else {
         state_style(state, pal)
     }
@@ -1170,6 +1219,7 @@ fn render_table(
     // Filtered to one session: its column would repeat on every row.
     let show_session = app.side_session().is_none();
     let needy = app.visible_needy();
+    let questions = app.visible_questions();
     let idle = app.visible_idle();
     let mut title = format!(" terhub — {} pane(s)", app.filtered.len());
     if !app.agents_live {
@@ -1187,7 +1237,11 @@ fn render_table(
         title.push_str(&format!(" · {} only", truncate(&s.name, 16)));
     }
     if needy > 0 {
-        title.push_str(&format!(" · {needy} need you"));
+        if questions > 0 {
+            title.push_str(&format!(" · {needy} need you ({questions}?)"));
+        } else {
+            title.push_str(&format!(" · {needy} need you"));
+        }
     }
     if idle > 0 {
         title.push_str(&format!(" · {idle} idle"));
@@ -1284,16 +1338,20 @@ fn render_table(
         .take(visible)
         .map(|(i, p)| {
             let rec = app.agents.get(&p.id);
+            let is_question = rec.is_some_and(|r| r.display_label() == "question");
             let is_needy = rec.is_some_and(|r| r.state.needs_attention());
             let siblings = counts.get(p.window_id.as_str()).copied().unwrap_or(1);
-            let mark = row_mark(
+            let mark = row_mark_for(
+                is_question,
                 is_needy,
                 app.marked.contains(&p.id),
                 p.active,
                 siblings,
                 app.is_attended(&p.id),
             );
-            let mark_style = if is_needy {
+            let mark_style = if is_question {
+                question_style()
+            } else if is_needy {
                 Style::default().fg(Color::Red).add_modifier(Modifier::BOLD)
             } else {
                 pal.dim
@@ -2379,6 +2437,7 @@ mod tests {
             bell: false,
             bell_reason: String::new(),
             stuck_base: None,
+            promo_base: None,
         };
         // A working row shows how long since the screen last changed:
         // the difference between "streaming" and "frozen on the same
@@ -2584,5 +2643,12 @@ mod tests {
         // Activity from before unix epoch / weird clocks: saturates to 0
         // and stays non-quiet, so a glitchy pane doesn't read as idle.
         assert!(!is_quiet_shell(None, u64::MAX, now));
+    }
+
+    #[test]
+    fn row_mark_for_distinguishes_question_from_waiting() {
+        assert_eq!(row_mark_for(true, true, false, false, 1, false), "?");
+        assert_eq!(row_mark_for(false, true, false, false, 1, false), "!");
+        assert_eq!(row_mark_for(false, false, false, false, 1, true), "\u{2713}");
     }
 }

@@ -550,6 +550,7 @@ mod tests {
                 bell: false,
                 bell_reason: String::new(),
                 stuck_base: None,
+                promo_base: None,
             }],
             updated_at: 1700,
         };
@@ -618,6 +619,7 @@ mod tests {
                 bell: false,
                 bell_reason: String::new(),
                 stuck_base: None,
+                promo_base: None,
             }],
             updated_at: 1700,
         };

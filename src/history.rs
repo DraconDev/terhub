@@ -1326,10 +1326,15 @@ pub fn render_timeline(
             "{range}  {:<8} {:<5} ",
             s.agent, s.pane
         ))];
-        spans.push(TSpan::styled(
-            format!("{:<7}", s.state.display_label_for(&s.summary)),
-            state_style(s.state),
-        ));
+        let label = s.state.display_label_for(&s.summary);
+        let style = if label == "question" {
+            ratatui::style::Style::default()
+                .fg(ratatui::style::Color::LightBlue)
+                .add_modifier(ratatui::style::Modifier::BOLD)
+        } else {
+            state_style(s.state)
+        };
+        spans.push(TSpan::styled(format!("{label:<8}"), style));
         spans.push(TSpan::raw(format!(" {}:{}", s.session, s.window)));
         if !s.summary.is_empty() {
             spans.push(TSpan::raw(format!(" {}", s.summary)));

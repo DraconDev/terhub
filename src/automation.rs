@@ -605,6 +605,7 @@ mod tests {
             bell: false,
             bell_reason: String::new(),
             stuck_base: None,
+            promo_base: None,
         }
     }
 

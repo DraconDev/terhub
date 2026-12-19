@@ -1121,6 +1121,52 @@ fn done_state_sorts_after_working_before_idle() {
 }
 
 #[test]
+fn question_ranks_ahead_of_waiting_and_drives_worst_entry() {
+    use crate::agent::AgentState;
+    assert!(
+        state_rank_for(AgentState::Waiting, "Approve?")
+            < state_rank_for(AgentState::Waiting, "waiting on custom")
+    );
+    let mut app = app_with_panes();
+    let mut q = record("%1", "pi", AgentState::Waiting, 100);
+    q.summary = "Approve?".to_string();
+    let mut w = record("%2", "pi", AgentState::Waiting, 50);
+    w.summary = "Enter to select".to_string();
+    app.agents.insert("%1".to_string(), q);
+    app.agents.insert("%2".to_string(), w);
+    app.refresh_filtered();
+    assert_eq!(app.visible_needy(), 2);
+    assert_eq!(app.visible_questions(), 1);
+    assert_eq!(
+        app.session_worst_entry(Some("a")),
+        Some((AgentState::Waiting, "Approve?"))
+    );
+}
+
+#[test]
+fn carry_native_clocks_preserves_state_since_turn_and_handle() {
+    use crate::agent::AgentState;
+    let mut prev = record("konsole:1:1", "pi", AgentState::Working, 100);
+    prev.handle = "@pi-native".to_string();
+    prev.last_turn_secs = 25;
+    // Same agent and state keeps For, Turn, and Handle across F5 refresh.
+    assert_eq!(
+        carry_native_clocks(Some(&prev), "pi", AgentState::Working, 250),
+        (100, 25, "@pi-native".to_string())
+    );
+    // Transitioning out of Working records the finished turn duration.
+    assert_eq!(
+        carry_native_clocks(Some(&prev), "pi", AgentState::Idle, 250),
+        (250, 150, "@pi-native".to_string())
+    );
+    // Agent change resets all three.
+    assert_eq!(
+        carry_native_clocks(Some(&prev), "claude", AgentState::Working, 250),
+        (250, 0, String::new())
+    );
+}
+
+#[test]
 fn attend_event_routes_remote_winners_out() {
     use crate::agent::AgentState;
     let mut app = app_with_panes();
@@ -2110,6 +2156,7 @@ fn session_counts_cover_needy() {
             bell: false,
             bell_reason: String::new(),
             stuck_base: None,
+            promo_base: None,
         },
     );
     let counts = app.session_counts();
@@ -2166,6 +2213,7 @@ fn record(
         bell: false,
         bell_reason: String::new(),
         stuck_base: None,
+        promo_base: None,
     }
 }
 
