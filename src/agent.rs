@@ -290,6 +290,14 @@ pub struct AgentRecord {
     /// resets this to None.
     #[serde(default)]
     pub stuck_base: Option<AgentState>,
+    /// Pre-promotion state saved when `hook_idle_promotion` promotes a
+    /// hook `Idle` record from live screen evidence (None = the state
+    /// came from the hook/pin itself, not a screen promotion). Without
+    /// this, a promoted `Working` state latches under hook authority
+    /// until the 30-minute hook lapse long after the detached audit or
+    /// subagent ends.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub promo_base: Option<AgentState>,
 }
 
 /// Prompt text kept on the record (the ledger keeps the longer cut).
@@ -713,7 +721,7 @@ impl CompiledManifest {
         // and the freshest phase line (the agent saying what it is up to).
         let mut busy = None;
         let mut phase = None;
-        let mut loop_status = None;
+        let mut loop_status: Option<(usize, String)> = None;
         let mut retry_status = None;
         for (i, line) in tail.iter().enumerate() {
             // A busy line is working evidence: the agent is still doing
@@ -731,6 +739,12 @@ impl CompiledManifest {
             if i >= loop_from
                 && self.agent.eq_ignore_ascii_case("vibe")
                 && let Some(clock) = vibe_loop_countdown(line)
+            {
+                loop_status = Some((i, clock.to_string()));
+            }
+            if i >= loop_from
+                && self.agent.eq_ignore_ascii_case("pi")
+                && let Some(clock) = pi_recovery_timer(line)
             {
                 loop_status = Some((i, clock));
             }
@@ -947,11 +961,19 @@ impl CompiledManifest {
         });
         // The schedule can coexist with a running task or a real prompt.
         // It describes the pane only when neither is taking precedence.
-        let scheduled = loop_status.filter(|_| {
-            !verdict.as_ref().is_some_and(|(state, _, _)| {
-                *state == AgentState::Working
-                    || state.needs_attention()
-                    || *state == AgentState::Retrying
+        // An Error line above the schedule is what triggered the parked
+        // recovery timer; only an Error *below* it supersedes the wake.
+        let scheduled = loop_status.as_ref().filter(|(li, _)| {
+            !hit.is_some_and(|(state, vi)| {
+                matches!(
+                    state,
+                    AgentState::Working
+                        | AgentState::Retrying
+                        | AgentState::Waiting
+                        | AgentState::Limited
+                        | AgentState::Looping
+                        | AgentState::Stuck
+                ) || (state == AgentState::Error && vi > *li)
             })
         });
         // One state is not a line: repetition is a property of the
@@ -985,7 +1007,7 @@ impl CompiledManifest {
             ));
         }
         if let Some((_, countdown)) = scheduled {
-            return Some((AgentState::Scheduled, countdown.to_string(), None));
+            return Some((AgentState::Scheduled, countdown.clone(), None));
         }
         verdict
     }
@@ -1380,6 +1402,10 @@ pub fn builtin_manifests() -> Vec<Manifest> {
                 // `↑↓ navigate  enter select  escape/ctrl+c cancel`.
                 "↑↓ navigate".to_string(),
                 "enter select".to_string(),
+                // GLLA's paused status box repeats the pending decision
+                // below the picker, keeping it inside the fresh tail even
+                // when the picker header itself scrolls above 15 lines.
+                r"^\s*├─\s*decision needed\s*—\s*your call unblocks this\b".to_string(),
                 r"^❯ \d+\.".to_string(),
                 "type something".to_string(),
             ],
@@ -1709,6 +1735,16 @@ fn vibe_loop_countdown(line: &str) -> Option<&str> {
     COUNTDOWN.captures(line)?.get(1).map(|m| m.as_str())
 }
 
+/// GLLA's parked GOAL box publishes a recovery timer instead of looping.
+fn pi_recovery_timer(line: &str) -> Option<String> {
+    static TIMER: std::sync::LazyLock<Regex> = std::sync::LazyLock::new(|| {
+        Regex::new(r"(?:^|\s|· )next:\s*recovery timer armed\s*·\s*(in\s+[0-9]+[dhms](?:\s+[0-9]+[dhms])*)(?:\s*$|\s*·)")
+            .unwrap()
+    });
+    let clock = TIMER.captures(line)?.get(1)?.as_str();
+    Some(format!("◷ recovery {clock}"))
+}
+
 /// Positive retry evidence from Pi's own UI, paired with a visible quota wall
 /// by the caller. Prose mentioning these strings is not a live status rail.
 fn pi_retry_countdown(line: &str) -> Option<&str> {
@@ -1802,10 +1838,32 @@ fn repeated_content_from(screen: &str, visible: usize, start: usize) -> Option<S
         .map(|(key, _)| fresh.get(&key).cloned().unwrap_or_default())
 }
 
+/// Strip terhub's own summary annotation prefixes (`🔔 `, `⏸ tty-read · `)
+/// so semantic checks inspect the underlying message rather than the badge.
+fn strip_summary_annotations(mut s: &str) -> &str {
+    loop {
+        let trimmed = s.trim_start();
+        if let Some(rest) = trimmed.strip_prefix("⏸ tty-read · ") {
+            s = rest;
+        } else if let Some(rest) = trimmed.strip_prefix("🔔 ") {
+            s = rest;
+        } else {
+            return trimmed;
+        }
+    }
+}
+
+/// Strip outer vertical box borders (`┃`, `│`, `|`) from a picker line.
+fn trim_box_borders(line: &str) -> &str {
+    line.trim().trim_matches(['┃', '│', '|']).trim()
+}
+
 /// Whether a summary is an actual question text suitable for the
 /// human-facing `question` tag. The wire state remains `waiting`.
 fn is_question_summary(summary: &str) -> bool {
-    let text = summary.trim().trim_end_matches(['"', '\'', '”', '’', ')']);
+    let text = strip_summary_annotations(summary)
+        .trim()
+        .trim_end_matches(['"', '\'', '”', '’', ')']);
     let lower = text.to_lowercase();
     is_question_text(text)
         || lower.starts_with("decision needed")
@@ -1813,7 +1871,9 @@ fn is_question_summary(summary: &str) -> bool {
 }
 
 fn is_question_text(summary: &str) -> bool {
-    let text = summary.trim().trim_end_matches(['\"', '\'', '”', '’', ')']);
+    let text = strip_summary_annotations(summary)
+        .trim()
+        .trim_end_matches(['\"', '\'', '”', '’', ')']);
     text.ends_with('?') && text.chars().any(char::is_alphanumeric)
 }
 
@@ -1822,13 +1882,9 @@ fn is_question_text(summary: &str) -> bool {
 fn screen_question_summary(line: &str) -> String {
     const MAX: usize = 80;
     let flat = line.split_whitespace().collect::<Vec<_>>().join(" ");
-    // A boxed question (opencode draws its picker inside the
-    // composer's border) carries the border into the summary; the
-    // question is what the operator has to read.
-    let flat = flat
-        .trim_start_matches(['┃', '│', '|'])
-        .trim_start()
-        .to_string();
+    // Boxed pickers (opencode `┃`, vibe `│`) carry borders into the line;
+    // the question text is what the operator has to read.
+    let flat = trim_box_borders(&flat).to_string();
     if flat.chars().count() <= MAX {
         return flat;
     }
@@ -1851,13 +1907,14 @@ fn question_from_menu(lines: &[&str], waiting_at: usize) -> Option<String> {
         || lower.contains("enter select")
         || lower.contains("enter submit")
         || lower.contains("escape/ctrl+c cancel")
+        || lower.contains("decision needed — your call unblocks this")
         || is_choice_line(wait_line);
     if !menu_marker {
         return None;
     }
     let start = waiting_at.saturating_sub(40);
     for question_at in (start..waiting_at).rev() {
-        let question = lines[question_at].trim();
+        let question = trim_box_borders(lines[question_at]);
         if !is_question_summary(question) {
             continue;
         }
@@ -2389,6 +2446,7 @@ pub fn apply_event_to(registry: &mut HashMap<String, AgentRecord>, ev: &HookEven
             rec.source = source_after_hook(Some(old), &agent);
             rec.summary = ev.summary.clone();
             rec.updated_at = now;
+            rec.promo_base = None;
             if !ev.prompt.is_empty() {
                 rec.last_prompt = cap_chars(&ev.prompt, RECORD_PROMPT_CAP);
                 rec.last_prompt_at = now;
@@ -2479,6 +2537,7 @@ pub fn apply_event_to(registry: &mut HashMap<String, AgentRecord>, ev: &HookEven
                     bell: old.map(|r| r.bell).unwrap_or(false),
                     bell_reason: old.map(|r| r.bell_reason.clone()).unwrap_or_default(),
                     stuck_base: None,
+                    promo_base: None,
                 },
             );
         }
@@ -2571,6 +2630,7 @@ mod tests {
             bell: false,
             bell_reason: String::new(),
             stuck_base: None,
+            promo_base: None,
         };
         let mut reg = HashMap::new();
         // Old mint, bare and suffixed: both go.
@@ -2647,6 +2707,7 @@ mod tests {
                     bell: false,
                     bell_reason: String::new(),
                     stuck_base: None,
+                    promo_base: None,
                 },
             );
         }
@@ -2699,6 +2760,7 @@ mod tests {
             bell: false,
             bell_reason: String::new(),
             stuck_base: None,
+            promo_base: None,
         }];
         assert_eq!(resolve_handle(&recs, "@pi-wez"), Some("%1".to_string()));
         assert_eq!(resolve_handle(&recs, "@pi-other"), None);
@@ -2741,6 +2803,7 @@ mod tests {
             bell: false,
             bell_reason: String::new(),
             stuck_base: None,
+            promo_base: None,
         };
         pinned.summary = "needs input".to_string();
         reg.insert("%1".to_string(), pinned);
@@ -3115,6 +3178,7 @@ mod tests {
             bell: false,
             bell_reason: String::new(),
             stuck_base: None,
+            promo_base: None,
         };
         let json = serde_json::to_string(&rec).unwrap();
         assert!(json.contains("\"paused\""), "state must persist as paused");
