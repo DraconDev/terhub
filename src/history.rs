@@ -1286,9 +1286,8 @@ fn state_style(state: AgentState) -> ratatui::style::Style {
             .add_modifier(Modifier::BOLD),
         AgentState::Working => Style::default().fg(Color::Green),
         // Paused: deliberately stopped — dim, like idle, never alarming.
-        AgentState::Paused | AgentState::Scheduled | AgentState::Retrying => {
-            Style::default().fg(Color::DarkGray)
-        }
+        AgentState::Paused | AgentState::Retrying => Style::default().fg(Color::DarkGray),
+        AgentState::Scheduled => Style::default().fg(Color::Cyan),
         AgentState::Idle => Style::default().fg(Color::DarkGray),
         AgentState::Unknown => Style::default().fg(Color::DarkGray),
     }

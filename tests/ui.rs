@@ -191,6 +191,7 @@ fn title_needy_counts_visible_rows_only() {
         bell_reason: String::new(),
         stuck_base: None,
         promo_base: None,
+        wake: None,
     };
     app.agents.insert("%1".to_string(), rec("%1"));
     app.agents.insert("%2".to_string(), rec("%2"));
@@ -233,6 +234,7 @@ fn title_counts_idle_rows_scoped_to_the_filter() {
         bell_reason: String::new(),
         stuck_base: None,
         promo_base: None,
+        wake: None,
     };
     // Both idle, but the filter (which matches the bash pane) hides one:
     // title must say 1, not 2.
@@ -290,6 +292,7 @@ fn proc_source_and_stuck_state_render() {
             bell_reason: String::new(),
             stuck_base: None,
             promo_base: None,
+            wake: None,
         },
     );
     let lines = render_lines(&mut app, 140, 20);
@@ -331,6 +334,7 @@ fn state_accuracy_marks_and_counts_agree() {
         bell_reason: String::new(),
         stuck_base: None,
         promo_base: None,
+        wake: None,
     };
     let row = |text: &str, id: &str| -> String {
         text.lines()
@@ -450,6 +454,7 @@ fn idle_column_prefers_visible_quiet_over_tmux_activity() {
             bell_reason: String::new(),
             stuck_base: None,
             promo_base: None,
+            wake: None,
         },
     );
     let text = render_lines(&mut app, 140, 20).join("\n");
@@ -500,6 +505,7 @@ fn a_working_row_shows_its_quiet_age_but_is_never_tinted() {
             bell_reason: String::new(),
             stuck_base: None,
             promo_base: None,
+            wake: None,
         },
     );
     let grid = render_grid(&mut app, 140, 20);
@@ -571,6 +577,7 @@ fn waiting_record(pane: &str, session: &str, summary: &str) -> terhub::agent::Ag
         bell_reason: String::new(),
         stuck_base: None,
         promo_base: None,
+        wake: None,
     }
 }
 
@@ -603,6 +610,7 @@ fn idle_record(pane: &str, session: &str, quiet_age: u64, now: u64) -> terhub::a
         bell_reason: String::new(),
         stuck_base: None,
         promo_base: None,
+        wake: None,
     }
 }
 
@@ -705,6 +713,7 @@ fn agent_color_reaches_cells_and_working_rows_stay_untinted() {
             bell_reason: String::new(),
             stuck_base: None,
             promo_base: None,
+            wake: None,
         },
     );
     let grid = render_grid(&mut app, 140, 20);
@@ -805,6 +814,7 @@ fn done_state_renders_in_dim_green_check() {
             bell_reason: String::new(),
             stuck_base: None,
             promo_base: None,
+            wake: None,
         },
     );
     let grid = render_grid(&mut app, 140, 20);
@@ -1091,6 +1101,7 @@ fn preview_title_shows_agent_context() {
             bell_reason: String::new(),
             stuck_base: None,
             promo_base: None,
+            wake: None,
         },
     );
     app.show_preview = true;
@@ -1136,6 +1147,7 @@ fn preview_title_shows_model_and_ctx_strip() {
             bell_reason: String::new(),
             stuck_base: None,
             promo_base: None,
+            wake: None,
         },
     );
     app.show_preview = true;
@@ -1783,6 +1795,7 @@ fn agent_state_renders_in_table() {
             bell_reason: String::new(),
             stuck_base: None,
             promo_base: None,
+            wake: None,
         },
     );
     let lines = render_lines(&mut app, 140, 20);
@@ -1899,6 +1912,7 @@ fn src_and_dir_columns_render() {
             bell_reason: String::new(),
             stuck_base: None,
             promo_base: None,
+            wake: None,
         },
     );
     app.agents.insert(
@@ -1930,6 +1944,7 @@ fn src_and_dir_columns_render() {
             bell_reason: String::new(),
             stuck_base: None,
             promo_base: None,
+            wake: None,
         },
     );
     let lines = render_lines(&mut app, 140, 20);
@@ -2090,6 +2105,7 @@ fn wide_table_fits_long_commands_and_summaries() {
             bell_reason: String::new(),
             stuck_base: None,
             promo_base: None,
+            wake: None,
         },
     );
     let text = render_lines(&mut app, 195, 24).join("\n");
@@ -2130,6 +2146,7 @@ fn title_nudges_hookless_setups() {
             bell_reason: String::new(),
             stuck_base: None,
             promo_base: None,
+            wake: None,
         },
     );
     let text = render_lines(&mut app, 140, 20).join("\n");
@@ -2383,6 +2400,7 @@ fn rec(pane: &str, session: &str, state: terhub::agent::AgentState) -> terhub::a
         bell_reason: String::new(),
         stuck_base: None,
         promo_base: None,
+        wake: None,
     }
 }
 
@@ -2621,6 +2639,7 @@ fn idle_after_response_finished_marks_summary_with_transition_glyph() {
                 bell_reason: String::new(),
                 stuck_base: None,
                 promo_base: None,
+                wake: None,
             },
         );
     }
@@ -2702,6 +2721,7 @@ fn blur_cols_hides_identity_but_keeps_state_readable() {
             bell_reason: String::new(),
             stuck_base: None,
             promo_base: None,
+            wake: None,
         },
     );
     app.refresh_filtered();
@@ -2777,6 +2797,7 @@ fn blur_cols_off_keeps_full_text() {
             bell_reason: String::new(),
             stuck_base: None,
             promo_base: None,
+            wake: None,
         },
     );
     app.refresh_filtered();
@@ -2902,6 +2923,7 @@ fn question_and_waiting_render_distinctly_in_mark_title_and_dot() {
         bell_reason: String::new(),
         stuck_base: None,
         promo_base: None,
+        wake: None,
     };
     app.agents.insert(
         "%1".to_string(),

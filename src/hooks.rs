@@ -23,6 +23,33 @@ pub fn claude_idle_notification(raw: &str, summary: &str) -> bool {
     }
 }
 
+/// The next turn Claude has scheduled for itself, from the Stop hook's
+/// `session_crons` (`/loop`, ScheduleWakeup and CronCreate all land there).
+/// None when the payload doesn't carry the list (other events, older
+/// Claude); `at: 0` when it does and nothing is pending.
+pub fn claude_next_wake(raw: &str) -> Option<crate::agent::Wake> {
+    let payload = serde_json::from_str::<serde_json::Value>(raw).ok()?;
+    let crons = payload["session_crons"].as_array()?;
+    let next = crons
+        .iter()
+        .filter_map(|c| {
+            // Milliseconds, fractional when the harness adds jitter.
+            let at = (c["next_fire_at"].as_f64()? / 1000.0) as u64;
+            let prompt = c["prompt"].as_str().unwrap_or("").trim_start();
+            let looping = c["recurring"].as_bool().unwrap_or(false)
+                || prompt.starts_with("/loop")
+                || prompt.starts_with("<<autonomous-loop");
+            Some((at, looping))
+        })
+        .min_by_key(|(at, _)| *at);
+    let (at, looping) = next.unwrap_or((0, false));
+    Some(crate::agent::Wake {
+        at,
+        looping,
+        owner: 0,
+    })
+}
+
 /// Parse a hook-stdin summary: a JSON `{"message": ...}` wins, else the
 /// first raw line. Capped so a chatty hook can't flood the ledger.
 pub fn stdin_summary(raw: &str) -> String {
@@ -491,6 +518,35 @@ mod tests {
         assert_eq!(stdin_summary(&long).len(), 200);
         let msg = format!(r#"{{"message": "{}"}}"#, "y".repeat(500));
         assert_eq!(stdin_summary(&msg).len(), 200);
+    }
+
+    #[test]
+    fn claude_stop_payload_reports_the_next_wake() {
+        let wake = |raw: &str| claude_next_wake(raw).map(|w| (w.at, w.looping));
+        // Captured from Claude Code 2.1.354.
+        assert_eq!(
+            wake(
+                r#"{"hook_event_name":"Stop","session_crons":[{"id":"b06b57f7","schedule":"*/7 * * * *","recurring":true,"prompt":"say hi","next_fire_at":1798071804718.966}]}"#
+            ),
+            Some((1_798_071_804, true))
+        );
+        // The soonest wins; a self-paced loop re-arms with its /loop prompt.
+        assert_eq!(
+            wake(
+                r#"{"session_crons":[{"recurring":false,"prompt":"check CI","next_fire_at":9000000},{"recurring":false,"prompt":"/loop polish","next_fire_at":5000000}]}"#
+            ),
+            Some((5000, true))
+        );
+        assert_eq!(
+            wake(
+                r#"{"session_crons":[{"recurring":false,"prompt":"check CI","next_fire_at":9000000}]}"#
+            ),
+            Some((9000, false))
+        );
+        // An empty list ends the loop; a missing one says nothing about it.
+        assert_eq!(wake(r#"{"session_crons":[]}"#), Some((0, false)));
+        assert_eq!(wake(r#"{"notification_type":"idle_prompt"}"#), None);
+        assert_eq!(wake(""), None);
     }
 
     #[test]

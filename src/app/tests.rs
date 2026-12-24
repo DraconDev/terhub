@@ -2157,6 +2157,7 @@ fn session_counts_cover_needy() {
             bell_reason: String::new(),
             stuck_base: None,
             promo_base: None,
+            wake: None,
         },
     );
     let counts = app.session_counts();
@@ -2214,6 +2215,7 @@ fn record(
         bell_reason: String::new(),
         stuck_base: None,
         promo_base: None,
+        wake: None,
     }
 }
 

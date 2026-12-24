@@ -1044,7 +1044,10 @@ fn state_style(state: crate::agent::AgentState, pal: &Palette) -> Style {
         AgentState::Working => Style::default().fg(Color::Green),
         // Paused: deliberately stopped — dim, like idle. It must not
         // read as alarming: nothing is wrong, the user did it.
-        AgentState::Paused | AgentState::Scheduled | AgentState::Retrying => pal.dim,
+        AgentState::Paused | AgentState::Retrying => pal.dim,
+        // Scheduled: resting, but it will start again by itself. Calm,
+        // yet not to be mistaken for an idle pane that is finished.
+        AgentState::Scheduled => Style::default().fg(Color::Cyan),
         AgentState::Idle | AgentState::Unknown => pal.dim,
     }
 }
@@ -2438,6 +2441,7 @@ mod tests {
             bell_reason: String::new(),
             stuck_base: None,
             promo_base: None,
+            wake: None,
         };
         // A working row shows how long since the screen last changed:
         // the difference between "streaming" and "frozen on the same
@@ -2649,6 +2653,9 @@ mod tests {
     fn row_mark_for_distinguishes_question_from_waiting() {
         assert_eq!(row_mark_for(true, true, false, false, 1, false), "?");
         assert_eq!(row_mark_for(false, true, false, false, 1, false), "!");
-        assert_eq!(row_mark_for(false, false, false, false, 1, true), "\u{2713}");
+        assert_eq!(
+            row_mark_for(false, false, false, false, 1, true),
+            "\u{2713}"
+        );
     }
 }

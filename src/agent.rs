@@ -298,6 +298,81 @@ pub struct AgentRecord {
     /// subagent ends.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub promo_base: Option<AgentState>,
+    /// The agent's own next scheduled turn (Claude `/loop`, wakeups and
+    /// crons), as its Stop hook reported it. Kept apart from `state` so it
+    /// outlives idle notifications and the hook lapse; see [`show_wake`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wake: Option<Wake>,
+}
+
+/// A turn the agent has scheduled for itself.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Wake {
+    /// Unix seconds. 0 in a hook event means "nothing is scheduled".
+    pub at: u64,
+    /// Part of a loop, rather than a one-off reminder.
+    #[serde(default)]
+    pub looping: bool,
+    /// `agent_start` of the process that scheduled it (0 = not seen yet).
+    /// Wakes live in the session, so a restarted agent has lost them.
+    #[serde(default)]
+    pub owner: u64,
+}
+
+/// How long past its time a wake is still believed: the harness fires
+/// late when busy, but a cancelled wake sends no hook and must expire.
+const WAKE_GRACE_SECS: u64 = 300;
+
+impl Wake {
+    fn summary(self) -> String {
+        let kind = if self.looping { "loop" } else { "wake" };
+        format!("◷ {kind} · next {}", local_hhmm(self.at))
+    }
+}
+
+/// Local wall-clock `HH:MM`.
+fn local_hhmm(at: u64) -> String {
+    let t = at as libc::time_t;
+    // SAFETY: `tm` is plain data and both pointers outlive the call.
+    let tm = unsafe {
+        let mut tm: libc::tm = std::mem::zeroed();
+        if libc::localtime_r(&t, &mut tm).is_null() {
+            return "?".to_string();
+        }
+        tm
+    };
+    format!("{:02}:{:02}", tm.tm_hour, tm.tm_min)
+}
+
+/// Show a resting agent with a pending wake as `Scheduled`. Anything the
+/// agent is visibly doing or asking outranks the schedule. The state clock
+/// is untouched: it has been resting since the turn ended.
+pub(crate) fn show_wake(rec: &mut AgentRecord, now: u64) {
+    let Some(wake) = rec.wake.as_mut() else {
+        return;
+    };
+    if wake.owner == 0 {
+        wake.owner = rec.agent_start;
+    }
+    let restarted = rec.agent_start != 0 && wake.owner != rec.agent_start;
+    if restarted || now > wake.at.saturating_add(WAKE_GRACE_SECS) {
+        rec.wake = None;
+    } else if matches!(
+        rec.state,
+        AgentState::Idle | AgentState::Done | AgentState::Unknown
+    ) {
+        rec.summary = wake.summary();
+        rec.state = AgentState::Scheduled;
+    }
+}
+
+/// Undo [`show_wake`], so hook and screen rules judge the resting state
+/// underneath instead of a label derived from it.
+pub(crate) fn hide_wake(rec: &mut AgentRecord) {
+    if rec.wake.is_some() && rec.state == AgentState::Scheduled {
+        rec.state = AgentState::Idle;
+        rec.summary = "response finished".to_string();
+    }
 }
 
 /// Prompt text kept on the record (the ledger keeps the longer cut).
@@ -485,6 +560,10 @@ pub struct HookEvent {
     /// Context fullness 0-100 (`hook --ctx`), None when unknown.
     #[serde(default)]
     pub ctx: Option<u8>,
+    /// The agent's next scheduled turn. None = this event doesn't say
+    /// (keep what is known); `at: 0` = nothing is scheduled any more.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wake: Option<Wake>,
 }
 
 pub fn now_unix() -> u64 {
@@ -2451,6 +2530,10 @@ fn source_after_hook(old: Option<&AgentRecord>, agent: &str) -> Source {
 /// records compare equal to proc/screen records in every downstream check.
 pub fn apply_event_to(registry: &mut HashMap<String, AgentRecord>, ev: &HookEvent, now: u64) {
     let agent = crate::proc::canonical_agent(&ev.agent);
+    let known_wake = registry.get_mut(&ev.pane).and_then(|old| {
+        hide_wake(old);
+        old.wake.filter(|_| old.agent == agent)
+    });
     match registry.get(&ev.pane) {
         Some(old) if old.state == ev.state && old.agent == agent => {
             let mut rec = old.clone();
@@ -2549,9 +2632,14 @@ pub fn apply_event_to(registry: &mut HashMap<String, AgentRecord>, ev: &HookEven
                     bell_reason: old.map(|r| r.bell_reason.clone()).unwrap_or_default(),
                     stuck_base: None,
                     promo_base: None,
+                    wake: None,
                 },
             );
         }
+    }
+    if let Some(rec) = registry.get_mut(&ev.pane) {
+        rec.wake = ev.wake.or(known_wake).filter(|w| w.at != 0);
+        show_wake(rec, now);
     }
 }
 
@@ -2642,6 +2730,7 @@ mod tests {
             bell_reason: String::new(),
             stuck_base: None,
             promo_base: None,
+            wake: None,
         };
         let mut reg = HashMap::new();
         // Old mint, bare and suffixed: both go.
@@ -2719,6 +2808,7 @@ mod tests {
                     bell_reason: String::new(),
                     stuck_base: None,
                     promo_base: None,
+                    wake: None,
                 },
             );
         }
@@ -2772,6 +2862,7 @@ mod tests {
             bell_reason: String::new(),
             stuck_base: None,
             promo_base: None,
+            wake: None,
         }];
         assert_eq!(resolve_handle(&recs, "@pi-wez"), Some("%1".to_string()));
         assert_eq!(resolve_handle(&recs, "@pi-other"), None);
@@ -2815,6 +2906,7 @@ mod tests {
             bell_reason: String::new(),
             stuck_base: None,
             promo_base: None,
+            wake: None,
         };
         pinned.summary = "needs input".to_string();
         reg.insert("%1".to_string(), pinned);
@@ -2829,6 +2921,7 @@ mod tests {
             prompt: String::new(),
             model: String::new(),
             ctx: None,
+            wake: None,
         };
         apply_event_to(&mut reg, &ev, 200);
         assert_eq!(
@@ -2847,6 +2940,7 @@ mod tests {
             prompt: String::new(),
             model: String::new(),
             ctx: None,
+            wake: None,
         };
         apply_event_to(&mut reg, &ev, 300);
         assert_eq!(
@@ -2866,6 +2960,7 @@ mod tests {
             prompt: String::new(),
             model: String::new(),
             ctx: None,
+            wake: None,
         };
         apply_event_to(&mut reg, &ev, 400);
         assert_eq!(
@@ -2887,6 +2982,7 @@ mod tests {
             prompt: "fix it".to_string(),
             model: String::new(),
             ctx: None,
+            wake: None,
         };
         apply_event_to(&mut reg, &ev, 100);
         assert_eq!(reg["%1"].last_prompt, "fix it");
@@ -2900,6 +2996,7 @@ mod tests {
             prompt: String::new(),
             model: String::new(),
             ctx: None,
+            wake: None,
         };
         apply_event_to(&mut reg, &ev2, 200);
         assert_eq!(reg["%1"].last_prompt, "fix it");
@@ -2922,6 +3019,7 @@ mod tests {
             prompt: String::new(),
             model: String::new(),
             ctx: None,
+            wake: None,
         };
         apply_event_to(&mut reg, &idle, now - 900);
         // Long-still screen behind the idle record.
@@ -2934,6 +3032,7 @@ mod tests {
             prompt: "fix it".to_string(),
             model: String::new(),
             ctx: None,
+            wake: None,
         };
         apply_event_to(&mut reg, &work, now);
         assert_eq!(reg["%1"].state, AgentState::Working);
@@ -2952,6 +3051,7 @@ mod tests {
             prompt: String::new(),
             model: String::new(),
             ctx: None,
+            wake: None,
         };
         apply_event_to(&mut reg, &idle2, now + 10);
         assert_eq!(reg["%1"].state, AgentState::Idle);
@@ -2969,6 +3069,7 @@ mod tests {
             prompt: String::new(),
             model: String::new(),
             ctx: None,
+            wake: None,
         };
         apply_event_to(&mut reg, &takeover, now + 20);
         assert_eq!(reg["%1"].agent, "muse");
@@ -2986,6 +3087,7 @@ mod tests {
             prompt: String::new(),
             model: "opus-4.5".to_string(),
             ctx: Some(72),
+            wake: None,
         };
         apply_event_to(&mut reg, &ev, 100);
         assert_eq!(reg["%1"].model, "opus-4.5");
@@ -2999,6 +3101,7 @@ mod tests {
             prompt: String::new(),
             model: "opus-4.6".to_string(),
             ctx: Some(80),
+            wake: None,
         };
         apply_event_to(&mut reg, &ev2, 200);
         assert_eq!(reg["%1"].model, "opus-4.6");
@@ -3012,6 +3115,7 @@ mod tests {
             prompt: String::new(),
             model: String::new(),
             ctx: None,
+            wake: None,
         };
         apply_event_to(&mut reg, &ev3, 300);
         assert_eq!(reg["%1"].model, "opus-4.6");
@@ -3031,6 +3135,7 @@ mod tests {
             prompt: String::new(),
             model: String::new(),
             ctx: None,
+            wake: None,
         };
         apply_event_to(&mut reg, &ev, 100_000);
         assert_eq!(reg["%1"].agent, "claude");
@@ -3042,6 +3147,7 @@ mod tests {
             prompt: String::new(),
             model: String::new(),
             ctx: None,
+            wake: None,
         };
         apply_event_to(&mut reg, &ev2, 100_000);
         assert_eq!(reg["%2"].agent, "myagent");
@@ -3190,6 +3296,7 @@ mod tests {
             bell_reason: String::new(),
             stuck_base: None,
             promo_base: None,
+            wake: None,
         };
         let json = serde_json::to_string(&rec).unwrap();
         assert!(json.contains("\"paused\""), "state must persist as paused");
@@ -5674,6 +5781,7 @@ esc to cancel  Gemini 3.8 Flash · high · 1 task(s) · /tasks
             prompt: String::new(),
             model: String::new(),
             ctx: None,
+            wake: None,
         };
         apply_event_to(&mut reg, &ev, 100);
         reg.get_mut("%1").unwrap().session = "work".to_string();
@@ -5698,6 +5806,7 @@ esc to cancel  Gemini 3.8 Flash · high · 1 task(s) · /tasks
             prompt: String::new(),
             model: String::new(),
             ctx: None,
+            wake: None,
         };
         apply_event_to(&mut reg, &work, 100);
         apply_event_to(&mut reg, &work, 200);
@@ -5724,6 +5833,7 @@ esc to cancel  Gemini 3.8 Flash · high · 1 task(s) · /tasks
             prompt: String::new(),
             model: String::new(),
             ctx: None,
+            wake: None,
         };
         apply_event_to(&mut reg, &ev, 100);
         apply_event_to(&mut reg, &ev, 200);

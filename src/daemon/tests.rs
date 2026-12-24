@@ -196,6 +196,7 @@ fn hook_event_applies_without_side_effects() {
         prompt: String::new(),
         model: String::new(),
         ctx: None,
+        wake: None,
     };
     let transitions = apply_hook_event(&mut reg, &ev, 100_000);
     assert_eq!(reg["%1"].state, AgentState::Waiting);
@@ -1933,6 +1934,7 @@ async fn oversize_request_rejected_without_oom() {
             prompt: String::new(),
             model: String::new(),
             ctx: None,
+            wake: None,
         },
     })
     .unwrap();
@@ -2057,6 +2059,7 @@ fn hook_record(updated_at: u64) -> AgentRecord {
         bell_reason: String::new(),
         stuck_base: None,
         promo_base: None,
+        wake: None,
     }
 }
 
@@ -2358,6 +2361,7 @@ fn carried(agent: &str, state: AgentState, ticks: u64, still: u64, since: u64) -
         bell_reason: String::new(),
         stuck_base: None,
         promo_base: None,
+        wake: None,
     }
 }
 
@@ -2580,11 +2584,7 @@ fn stale_looping_verdict_decays_to_idle_over_a_quiet_screen() {
     );
     old.quiet_since = now - (QUIET_IDLE_SECS + 300);
     old.summary = "repeating: Error: 400: x".to_string();
-    let hit = screen_hit(
-        Some("pi"),
-        AgentState::Looping,
-        "repeating: Error: 400: x",
-    );
+    let hit = screen_hit(Some("pi"), AgentState::Looping, "repeating: Error: 400: x");
     let rec = merge_record_owned(
         Some(&old),
         false,
@@ -2631,8 +2631,7 @@ fn a_looping_hook_row_demotes_over_a_quiet_screen() {
     // quiet clock), so the poll demotes it to idle despite the
     // classifier still finding the streak. A changed screen
     // (the loop printing again) keeps the verdict.
-    let dir =
-        std::env::temp_dir().join(format!("terhub-poll-loopdecay-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("terhub-poll-loopdecay-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     fake_tmux_file_screen(&dir, 999_999_999, "pi");
@@ -2640,7 +2639,9 @@ fn a_looping_hook_row_demotes_over_a_quiet_screen() {
     let manifests = builtin_compiled();
     let now = now_unix();
     let err = "Error: server_is_overloaded: Our servers are currently overloaded. Please try again later.\n";
-    let screen = format!("{err}{err}{err}{err}The work finished and the answer is complete.\n~/Dev/terhub (main)\n");
+    let screen = format!(
+        "{err}{err}{err}{err}The work finished and the answer is complete.\n~/Dev/terhub (main)\n"
+    );
     std::fs::write(dir.join("screen.txt"), &screen).unwrap();
     let mut old = hook_record(now);
     old.pane = "%50".to_string();
@@ -4069,4 +4070,91 @@ fn belled_decision_needed_never_decays_to_idle() {
     .expect("no record");
     assert_eq!(rec.state, AgentState::Waiting);
     assert_eq!(rec.display_label(), "question");
+}
+
+/// Claude's Stop hook, with the wake its payload carried.
+fn claude_stop(wake: Option<(u64, bool)>) -> crate::agent::HookEvent {
+    crate::agent::HookEvent {
+        pane: "%50".to_string(),
+        agent: "claude".to_string(),
+        state: AgentState::Idle,
+        summary: "response finished".to_string(),
+        prompt: String::new(),
+        model: String::new(),
+        ctx: None,
+        wake: wake.map(|(at, looping)| crate::agent::Wake {
+            at,
+            looping,
+            owner: 0,
+        }),
+    }
+}
+
+#[test]
+fn a_sleeping_claude_loop_reads_scheduled_until_it_ends() {
+    let mut reg = HashMap::new();
+    let now = 1_000_000;
+    apply_hook_event(&mut reg, &claude_stop(Some((now + 1800, true))), now);
+    assert_eq!(reg["%50"].state, AgentState::Scheduled);
+    assert!(
+        reg["%50"].summary.starts_with("◷ loop · next "),
+        "{}",
+        reg["%50"].summary
+    );
+
+    // The "waiting for your input" notification a minute later knows
+    // nothing about the loop: same row, same clock, no transition.
+    let t = apply_hook_event(&mut reg, &claude_stop(None), now + 60);
+    assert!(t.is_empty());
+    assert_eq!(reg["%50"].state, AgentState::Scheduled);
+    assert_eq!(reg["%50"].state_since, now);
+
+    // The next turn works, and its Stop says the loop is over.
+    let mut work = claude_stop(None);
+    work.state = AgentState::Working;
+    apply_hook_event(&mut reg, &work, now + 1800);
+    assert_eq!(reg["%50"].state, AgentState::Working);
+    apply_hook_event(&mut reg, &claude_stop(Some((0, false))), now + 1900);
+    assert_eq!(reg["%50"].state, AgentState::Idle);
+    assert_eq!(reg["%50"].wake, None);
+}
+
+#[test]
+fn a_scheduled_wake_survives_polls_and_expires() {
+    let dir = std::env::temp_dir().join(format!("terhub-poll-wake-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    fake_tmux_file_screen(&dir, 999_999_999, "claude");
+    let tmux = crate::tmux::Tmux::test(dir.join("tmux"));
+    let manifests = builtin_compiled();
+    let screen = dir.join("screen.txt");
+    let rest = "✻ Sautéed for 2m 59s · done 23:42\n─────\n❯\n─────\n";
+    let poll = |reg| poll_sync_with(&tmux, reg, &manifests, Tunables::default()).0;
+    let now = now_unix();
+
+    std::fs::write(&screen, rest).unwrap();
+    let mut reg = HashMap::new();
+    apply_hook_event(&mut reg, &claude_stop(Some((now + 1200, true))), now);
+    let reg = poll(poll(reg));
+    assert_eq!(reg["%50"].state, AgentState::Scheduled);
+    assert_eq!(reg["%50"].state_since, now);
+
+    // The hook record lapses after 30 minutes; a wake can be further out.
+    let mut lapsed = reg.clone();
+    lapsed.get_mut("%50").unwrap().updated_at = now - 3000;
+    let lapsed = poll(poll(lapsed));
+    assert_eq!(lapsed["%50"].state, AgentState::Scheduled);
+
+    // A cancelled wake sends no hook: it runs out instead of sticking.
+    let mut missed = reg.clone();
+    missed.get_mut("%50").unwrap().wake.as_mut().unwrap().at = now - 3600;
+    let missed = poll(missed);
+    assert_eq!(missed["%50"].state, AgentState::Idle);
+    assert_eq!(missed["%50"].wake, None);
+
+    // A real question outranks the schedule.
+    std::fs::write(&screen, "Do you want to proceed? [y/n]\n").unwrap();
+    let asked = poll(reg);
+    assert_eq!(asked["%50"].state, AgentState::Waiting);
+    assert!(asked["%50"].wake.is_some());
+    std::fs::remove_dir_all(&dir).unwrap();
 }

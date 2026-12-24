@@ -71,7 +71,9 @@ from scripts. First run creates `~/.config/terhub/config.toml` with defaults.
   `limited` (needs
   you: quota/rate wall, paused until reset — never a crash; the table
   shows it as **quota**, the JSON keeps `limited`), `paused` (you
-  stopped it — never needs you), `unknown`.
+  stopped it — never needs you), `scheduled` (resting, but it will start
+  again by itself: a Claude `/loop`, wakeup or cron shows as
+  `◷ loop · next 00:13`; never needs you), `unknown`.
 - **Daemon (`terhubd`)** holds the live agent registry. Hook events from
   agents are authoritative; agent identity comes from the process tree and
   states from screen patterns, re-polled every 2 seconds.

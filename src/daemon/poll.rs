@@ -163,6 +163,7 @@ pub(crate) fn apply_register(
                     bell_reason: String::new(),
                     stuck_base: None,
                     promo_base: None,
+                    wake: None,
                 },
             );
         }
@@ -1147,10 +1148,7 @@ pub(crate) fn merge_record_owned(
     // what lands a finished pane on `Idle`. The order is deliberate:
     // gate first (so a recently-frozen hang escalates before the
     // demotion can mask it), then promotion.
-    if final_state == Working
-        && !background_work
-        && quiet_decay_due(quiet_for, quiet_idle_secs)
-    {
+    if final_state == Working && !background_work && quiet_decay_due(quiet_for, quiet_idle_secs) {
         final_state = Idle;
         since = match carried {
             Some(o) if o.state == Idle => o.state_since,
@@ -1317,6 +1315,7 @@ pub(crate) fn merge_record_owned(
         // Merge re-derives state every poll: no trip base survives it.
         stuck_base: None,
         promo_base: None,
+        wake: None,
     })
 }
 
@@ -1473,7 +1472,36 @@ pub(crate) struct PanePrelude<'a> {
     paused: bool,
 }
 
+/// One poll, with scheduled wakes lifted off the records first and laid
+/// back over the result: every rule in between sees the plain resting
+/// state, and no branch has to remember to carry the wake.
 pub(crate) fn poll_sync_with(
+    tmux: &Tmux,
+    mut prev: HashMap<String, AgentRecord>,
+    manifests: &[CompiledManifest],
+    tune: Tunables,
+) -> PollOutput {
+    let mut wakes = HashMap::new();
+    for (pane, rec) in prev.iter_mut() {
+        if let Some(wake) = rec.wake {
+            crate::agent::hide_wake(rec);
+            wakes.insert(pane.clone(), (rec.agent.clone(), wake));
+        }
+    }
+    let mut out = poll_panes(tmux, prev, manifests, tune);
+    let now = now_unix();
+    for (pane, (agent, wake)) in wakes {
+        if let Some(rec) = out.0.get_mut(&pane)
+            && rec.agent.eq_ignore_ascii_case(&agent)
+        {
+            rec.wake = Some(wake);
+            crate::agent::show_wake(rec, now);
+        }
+    }
+    out
+}
+
+fn poll_panes(
     tmux: &Tmux,
     prev: HashMap<String, AgentRecord>,
     manifests: &[CompiledManifest],

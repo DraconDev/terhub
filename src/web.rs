@@ -392,7 +392,8 @@ tr:hover td { background: #1c2a3a; }
 .working { color: #3fb950; }
 .done { color: #56d364; font-weight: bold; }
 /* Paused: deliberately frozen — dim, like idle. Never alarming. */
-.idle, .unknown, .paused, .scheduled, .retrying { color: #8b949e; }
+.idle, .unknown, .paused, .retrying { color: #8b949e; }
+.scheduled { color: #39c5cf; }
 pre.cap { background: #0d1117; border: 1px solid #30363d; border-radius: 4px; padding: 8px;
   height: 220px; overflow: auto; white-space: pre-wrap; font-size: 12px; }
 textarea { width: 100%; height: 54px; background: #0d1117; color: #e6edf3;

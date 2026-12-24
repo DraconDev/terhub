@@ -136,6 +136,7 @@ fn daemon_hook_snapshot_expire_shutdown() {
         prompt: "do the thing".to_string(),
         model: String::new(),
         ctx: None,
+        wake: None,
     };
     daemon::send_event(&ev, Duration::from_secs(2)).unwrap();
     let snap = daemon::fetch_snapshot(Duration::from_secs(2)).unwrap();
@@ -210,6 +211,7 @@ fn daemon_hook_snapshot_expire_shutdown() {
         prompt: String::new(),
         model: String::new(),
         ctx: None,
+        wake: None,
     };
     daemon::send_event(&ghost, Duration::from_secs(2)).unwrap();
     // The poll notices %999999 is not a real pane and expires it.
@@ -305,6 +307,7 @@ fn daemon_hook_snapshot_expire_shutdown() {
         bell_reason: String::new(),
         stuck_base: None,
         promo_base: None,
+        wake: None,
     };
     std::fs::write(
         runtime.join("registry.json"),

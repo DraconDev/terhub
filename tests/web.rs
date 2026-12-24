@@ -161,6 +161,7 @@ fn web_dashboard_and_apis() {
             prompt: String::new(),
             model: String::new(),
             ctx: None,
+            wake: None,
         },
         Duration::from_secs(2),
     )

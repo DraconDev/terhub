@@ -185,6 +185,7 @@ fn mcp_conversation_without_and_with_daemon() {
             prompt: String::new(),
             model: String::new(),
             ctx: None,
+            wake: None,
         },
         Duration::from_secs(2),
     )

@@ -537,6 +537,7 @@ mod tests {
             bell_reason: String::new(),
             stuck_base: None,
             promo_base: None,
+            wake: None,
         }
     }
 

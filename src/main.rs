@@ -785,7 +785,10 @@ fn cmd_hook(
     };
     // Both stdin readers drain the same pipe: --summary-stdin and
     // --prompt-stdin together would split it, so read once and share.
-    let stdin_text = if summary_stdin || prompt_stdin {
+    // Claude's Stop hook is installed without a stdin flag, but its payload
+    // is where a pending /loop shows up.
+    let claude_stop = state == AgentState::Idle && terhub::proc::canonical_agent(agent) == "claude";
+    let stdin_text = if summary_stdin || prompt_stdin || (claude_stop && stdin_has_input()) {
         read_stdin_text()
     } else {
         String::new()
@@ -817,6 +820,11 @@ fn cmd_hook(
         prompt,
         model: model.unwrap_or("").to_string(),
         ctx,
+        wake: if claude_stop {
+            terhub::hooks::claude_next_wake(&stdin_text)
+        } else {
+            None
+        },
     };
     // Fire-and-forget: hooks must never break the agent they observe.
     if let Err(e) = daemon::send_event(&ev, Duration::from_secs(1)) {
@@ -906,6 +914,22 @@ fn cmd_unregister(pane: &str) -> i32 {
 
 /// Read hook stdin once for `--summary-stdin` / `--prompt-stdin`;
 /// unreadable stdin degrades to empty (fire-and-forget must not fail).
+/// Whether piped stdin has something to read. A hand-run hook may inherit
+/// a terminal or a pipe nobody writes to, and must not hang on it.
+fn stdin_has_input() -> bool {
+    use std::io::IsTerminal;
+    if std::io::stdin().is_terminal() {
+        return false;
+    }
+    let mut fd = libc::pollfd {
+        fd: libc::STDIN_FILENO,
+        events: libc::POLLIN,
+        revents: 0,
+    };
+    // SAFETY: one valid pollfd, and the count says so.
+    unsafe { libc::poll(&mut fd, 1, 200) > 0 }
+}
+
 fn read_stdin_text() -> String {
     use std::io::Read;
     let mut raw = String::new();

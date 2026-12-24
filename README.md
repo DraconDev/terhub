@@ -116,6 +116,8 @@ Agent states: `working`, `waiting` (needs you), `error` (needs you),
 for 10+ minutes), `limited` (needs you: quota/rate wall, paused until
 reset — never a crash; shown as **quota**, and its summary carries the
 wall's own reset countdown), `paused` (you stopped it — never needs you),
+`scheduled` (resting between turns of a `/loop` or other self-set wakeup;
+the summary says when the next one starts — never needs you),
 `unknown`.
 
 A pane you freeze with `z` reads as `paused`: dim, not badged, never
