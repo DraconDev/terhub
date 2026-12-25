@@ -853,18 +853,11 @@ pub(crate) fn reconcile_hook_promotion(
     if r.source != Source::Hook {
         return;
     }
-    let is_bg_work = |hit: Option<&ScreenHit>, agent: &str| {
-        matches!(agent, "vibe" | "gemini")
-            && hit.is_some_and(|h| {
-                h.agent.as_deref() == Some(agent)
-                    && h.state == AgentState::Working
-                    && h.phase.is_some()
-            })
-    };
+    let background_work = screen_hit.is_some_and(|h| h.live_background(&r.agent));
     let stale_for = |state: AgentState| {
         quiet_decay_due(quiet_for_now, quiet_idle_secs)
             && (state == AgentState::Looping
-                || (state == AgentState::Working && !is_bg_work(screen_hit, &r.agent)))
+                || (state == AgentState::Working && !background_work))
     };
 
     if let Some(base) = r.promo_base {
@@ -1115,15 +1108,11 @@ pub(crate) fn merge_record_owned(
         }
         _ => None,
     };
-    // Vibe and Gemini (including agy) publish phase lines for live
-    // background work. Their screen and CPU clocks can both sit still
-    // while a task is running.
-    let background_work = matches!(agent.as_str(), "vibe" | "gemini")
-        && screen.as_ref().is_some_and(|hit| {
-            hit.agent.as_deref() == Some(agent.as_str())
-                && hit.state == Working
-                && hit.phase.is_some()
-        });
+    // Live background work can leave the screen and CPU clocks both
+    // sitting still while a task is running.
+    let background_work = screen
+        .as_ref()
+        .is_some_and(|hit| hit.live_background(&agent));
     if !background_work
         && let Some((stuck_since, stuck_summary)) = stuck_gate_trip(
             final_state,

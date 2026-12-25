@@ -1122,7 +1122,7 @@ pub fn builtin_manifests() -> Vec<Manifest> {
                 "shell still running".to_string(),
                 "shells still running".to_string(),
                 "bypass permissions on.*shell".to_string(),
-                "·\\s*\\d+\\s*shell\\b".to_string(),
+                "·\\s*[1-9]\\d*\\s*(?:shells?|background tasks?)\\b".to_string(),
             ],
             waiting: vec![
                 "do you want to proceed".to_string(),
@@ -1151,20 +1151,20 @@ pub fn builtin_manifests() -> Vec<Manifest> {
                 "shell still running".to_string(),
                 "shells still running".to_string(),
                 "bypass permissions on.*shell".to_string(),
-                "·\\s*\\d+\\s*shell\\b".to_string(),
+                "·\\s*[1-9]\\d*\\s*(?:shells?|background tasks?)\\b".to_string(),
             ],
             busy: vec![
                 "esc to interrupt".to_string(),
                 "shell still running".to_string(),
                 "shells still running".to_string(),
                 "bypass permissions on.*shell".to_string(),
-                "·\\s*\\d+\\s*shell\\b".to_string(),
+                "·\\s*[1-9]\\d*\\s*(?:shells?|background tasks?)\\b".to_string(),
             ],
             phase: vec![
                 "shell still running".to_string(),
                 "shells still running".to_string(),
                 "bypass permissions on.*shell".to_string(),
-                "·\\s*\\d+\\s*shell\\b".to_string(),
+                "·\\s*[1-9]\\d*\\s*(?:shells?|background tasks?)\\b".to_string(),
             ],
         },
         Manifest {
@@ -1712,6 +1712,34 @@ pub struct ScreenHit {
     /// `Manifest::phase`). Independent of the verdict text: a busy pane
     /// has no verdict to show, and this is what it is doing instead.
     pub phase: Option<String>,
+}
+
+impl ScreenHit {
+    /// Whether the screen shows `agent` running background work right
+    /// now. Such a job can leave both the screen and the CPU still for
+    /// as long as it runs, so a quiet clock says nothing about it.
+    ///
+    /// Claude counts only through its footer (`· 1 shell · ↓ to manage`),
+    /// which drops the count when the job ends. Its turn banner (`done
+    /// 2:22 · 1 shell still running`) is transcript text that outlives
+    /// the job, so that line alone still decays.
+    pub fn live_background(&self, agent: &str) -> bool {
+        static CLAUDE_FOOTER: std::sync::LazyLock<Regex> = std::sync::LazyLock::new(|| {
+            Regex::new(r"·\s*[1-9]\d*\s*(?:shells?|background tasks?)\s*(?:·|$)")
+                .expect("static regex")
+        });
+        if self.agent.as_deref() != Some(agent) || self.state != AgentState::Working {
+            return false;
+        }
+        let Some(phase) = self.phase.as_deref() else {
+            return false;
+        };
+        match agent {
+            "vibe" | "gemini" => true,
+            "claude" => CLAUDE_FOOTER.is_match(phase),
+            _ => false,
+        }
+    }
 }
 
 /// A raw screen line, cleaned for one-line display: trim, collapse runs
