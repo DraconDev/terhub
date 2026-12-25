@@ -787,11 +787,22 @@ fn cmd_hook(
     // --prompt-stdin together would split it, so read once and share.
     // Claude's Stop hook is installed without a stdin flag, but its payload
     // is where a pending /loop shows up.
-    let claude_stop = state == AgentState::Idle && terhub::proc::canonical_agent(agent) == "claude";
-    let stdin_text = if summary_stdin || prompt_stdin || (claude_stop && stdin_has_input()) {
+    // SessionStart's says whether the session is new or merely compacted.
+    let is_claude = terhub::proc::canonical_agent(agent) == "claude";
+    let claude_stop = is_claude && state == AgentState::Idle;
+    let claude_working = is_claude && state == AgentState::Working;
+    let stdin_text = if summary_stdin
+        || prompt_stdin
+        || ((claude_stop || claude_working) && stdin_has_input())
+    {
         read_stdin_text()
     } else {
         String::new()
+    };
+    let state = match terhub::hooks::claude_session_start(&stdin_text) {
+        Some(terhub::hooks::SessionStart::Ignore) if claude_working => return 0,
+        Some(terhub::hooks::SessionStart::Idle) if claude_working => AgentState::Idle,
+        _ => state,
     };
     let summary = if summary_stdin {
         terhub::hooks::stdin_summary(&stdin_text)

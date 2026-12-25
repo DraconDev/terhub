@@ -23,6 +23,31 @@ pub fn claude_idle_notification(raw: &str, summary: &str) -> bool {
     }
 }
 
+/// The state a Claude `SessionStart` hook really stands for, from its
+/// payload's `source`.
+///
+/// Every session start leaves Claude at an empty prompt, so it is idle; a
+/// prompt given on the command line follows as `UserPromptSubmit`. The
+/// exception is `compact`, which also fires in the middle of a turn and
+/// while idle: it says nothing about the state, so it is `Ignore`d.
+#[derive(Debug, PartialEq, Eq)]
+pub enum SessionStart {
+    Idle,
+    Ignore,
+}
+
+/// None when the payload is not a `SessionStart` with a source.
+pub fn claude_session_start(raw: &str) -> Option<SessionStart> {
+    let payload = serde_json::from_str::<serde_json::Value>(raw).ok()?;
+    if payload["hook_event_name"].as_str()? != "SessionStart" {
+        return None;
+    }
+    Some(match payload["source"].as_str()? {
+        "compact" => SessionStart::Ignore,
+        _ => SessionStart::Idle,
+    })
+}
+
 /// The next turn Claude has scheduled for itself, from the Stop hook's
 /// `session_crons` (`/loop`, ScheduleWakeup and CronCreate all land there).
 /// None when the payload doesn't carry the list (other events, older
@@ -93,6 +118,8 @@ struct HookDef {
 const CLAUDE_HOOKS: &[HookDef] = &[
     HookDef {
         event: "SessionStart",
+        // `terhub hook` corrects this from the payload's `source` (see
+        // `claude_session_start`), so installed hooks need no rewrite.
         state: "working",
         summary: Some("session started"),
         prompt_stdin: false,
@@ -518,6 +545,24 @@ mod tests {
         assert_eq!(stdin_summary(&long).len(), 200);
         let msg = format!(r#"{{"message": "{}"}}"#, "y".repeat(500));
         assert_eq!(stdin_summary(&msg).len(), 200);
+    }
+
+    #[test]
+    fn claude_session_start_is_idle_and_compaction_says_nothing() {
+        let start = |source: &str| {
+            claude_session_start(&format!(
+                r#"{{"hook_event_name":"SessionStart","source":"{source}"}}"#
+            ))
+        };
+        for source in ["startup", "resume", "clear"] {
+            assert_eq!(start(source), Some(SessionStart::Idle), "{source}");
+        }
+        assert_eq!(start("compact"), Some(SessionStart::Ignore));
+        assert_eq!(
+            claude_session_start(r#"{"hook_event_name":"UserPromptSubmit","prompt":"go"}"#),
+            None
+        );
+        assert_eq!(claude_session_start(""), None);
     }
 
     #[test]

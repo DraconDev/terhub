@@ -304,7 +304,7 @@ pub(crate) fn note_sticky(key: &'static str, msg: Option<String>) {
     match msg {
         Some(m) => {
             if last.get(key) != Some(&m) {
-                eprintln!("terhubd: {m}");
+                log_line!("terhubd: {m}");
                 last.insert(key.to_string(), m);
             }
         }
@@ -358,7 +358,7 @@ pub(crate) async fn run_automation(registry: &Arc<Mutex<HashMap<String, AgentRec
         let fires = match history::read_rule_fires_checked(&ledger) {
             Ok(f) => f,
             Err(e) => {
-                eprintln!("terhubd: ledger unreadable, skipping automation pass ({e})");
+                log_line!("terhubd: ledger unreadable, skipping automation pass ({e})");
                 return;
             }
         };
@@ -377,7 +377,7 @@ pub(crate) async fn run_automation(registry: &Arc<Mutex<HashMap<String, AgentRec
                 &ledger,
                 &history::Entry::rule_fire(&fire.rule, &rec, &desc, now),
             ) {
-                eprintln!("terhubd: could not record rule fire ({}): {e}", fire.rule);
+                log_line!("terhubd: could not record rule fire ({}): {e}", fire.rule);
                 return;
             }
         }

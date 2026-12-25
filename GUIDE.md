@@ -749,7 +749,8 @@ the event.
 gets `SessionStart`/`UserPromptSubmit`/`Notification`/`Stop` entries
 merged into `~/.claude/settings.json` (idempotent across all matchers,
 user hooks kept, first write backed up to `settings.json.terhub-bak`;
-re-run install to gain newly added events), pi gets a lifecycle
+re-run install to gain newly added events; a `SessionStart` reads as
+`idle`, and one caused by compaction leaves the state alone), pi gets a lifecycle
 reporter at `~/.pi/agent/extensions/terhub.ts` (a stale ours-file is
 rewritten in place so hook upgrades land; a foreign file at that path
 is moved aside to `terhub.ts.terhub-bak` so we never overwrite it).

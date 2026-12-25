@@ -5,6 +5,19 @@
 //! screen-pattern classification of hook-less panes from periodic
 //! `capture-pane` polls. Clients talk newline-delimited JSON over the
 //! socket; see [`Request`].
+
+/// `eprintln!` for the daemon: a line that cannot be written is dropped.
+///
+/// `eprintln!` panics when stderr rejects the write, and the daemon's
+/// stderr is a file on the runtime tmpfs. When that filled up, the
+/// "registry save failed" warning itself killed the poll loop.
+macro_rules! log_line {
+    ($($arg:tt)*) => {{
+        use std::io::Write as _;
+        let _ = writeln!(std::io::stderr(), $($arg)*);
+    }};
+}
+
 mod poll;
 
 use crate::agent::{
@@ -194,7 +207,7 @@ fn find_in_path(name: &str, path_var: &std::ffi::OsStr) -> Result<PathBuf> {
                 // candidates that fail the safety check.
                 if candidate.exists() {
                     rejected += 1;
-                    eprintln!("terhubd: skipping unsafe daemon binary: {e:#}");
+                    log_line!("terhubd: skipping unsafe daemon binary: {e:#}");
                 }
             }
         }
@@ -276,7 +289,7 @@ pub fn spawn_daemon() -> Result<()> {
         Err(e) => {
             // Say why the log is not there instead of dropping the
             // daemon's stderr on the floor silently.
-            eprintln!("terhub: {e}");
+            log_line!("terhub: {e}");
             cmd.stderr(std::process::Stdio::null());
         }
     }
@@ -685,7 +698,7 @@ fn open_daemon_log(dir: &Path) -> std::result::Result<std::fs::File, String> {
     // not fatal here: the child creates the dir itself and reports the
     // real error.
     if let Err(e) = ensure_runtime_dir(dir) {
-        eprintln!("terhub: runtime dir not ready ({e})");
+        log_line!("terhub: runtime dir not ready ({e})");
     }
     let path = dir.join("terhubd.log");
     let file = std::fs::OpenOptions::new()
@@ -743,7 +756,7 @@ impl Server {
         let (compiled, compile_warnings) = compile_all_lossy(&manifests);
         warnings.extend(compile_warnings);
         for w in &warnings {
-            eprintln!("terhubd: broken manifest skipped ({w})");
+            log_line!("terhubd: broken manifest skipped ({w})");
         }
         let registry = load_registry(&runtime.join("registry.json"));
         // No ledger prune here: pruning is the poll loop's job (hourly,
@@ -821,16 +834,25 @@ impl Server {
         let runtime_guard = self.runtime_guard.clone();
         let tunables = self.tunables;
         let shutdown_flag = self.shutdown.clone();
+        // Supervised: a daemon whose poll loop died keeps answering with
+        // rows frozen at their last hook event, which looks healthy.
         let poll = tokio::spawn(async move {
-            poll_loop(
-                reg,
-                manifests,
-                runtime,
-                runtime_guard,
-                tunables,
-                shutdown_flag,
-            )
-            .await
+            loop {
+                let run = tokio::spawn(poll_loop(
+                    reg.clone(),
+                    manifests.clone(),
+                    runtime.clone(),
+                    runtime_guard.clone(),
+                    tunables,
+                    shutdown_flag.clone(),
+                ))
+                .await;
+                if shutdown_flag.load(Ordering::SeqCst) {
+                    break;
+                }
+                log_line!("terhubd: poll loop ended ({run:?}); restarting it");
+                tokio::time::sleep(Duration::from_secs(1)).await;
+            }
         });
 
         // Bounded connection tasks: each accepted stream spawns a task
@@ -852,7 +874,7 @@ impl Server {
                     // timeout. Log it and back off so we don't busy-spin
                     // a whole core, then loop so the shutdown flag still
                     // gets a chance to fire.
-                    eprintln!("terhubd: accept error: {e}");
+                    log_line!("terhubd: accept error: {e}");
                     tokio::time::sleep(Duration::from_millis(200)).await;
                     continue;
                 }
@@ -875,7 +897,7 @@ impl Server {
             match peer_uid(&stream) {
                 Ok(peer) => {
                     if !peer_allowed(peer, our_uid()) {
-                        eprintln!(
+                        log_line!(
                             "terhubd: rejected connection from peer uid {peer:?} (expected {})",
                             our_uid()
                         );
@@ -885,7 +907,7 @@ impl Server {
                 Err(e) => {
                     // Fail closed: a credential check that passes when
                     // it cannot read the credentials is not a check.
-                    eprintln!("terhubd: peer credential check failed: {e}");
+                    log_line!("terhubd: peer credential check failed: {e}");
                     continue;
                 }
             }
@@ -1203,7 +1225,7 @@ async fn poll_loop(
                 let _ = tokio::task::spawn_blocking(|| {
                     let ledger = history::ledger_path();
                     if let Err(e) = history::prune(&ledger, now_unix(), 90) {
-                        eprintln!("terhubd: history prune failed ({e})");
+                        log_line!("terhubd: history prune failed ({e})");
                     }
                     // Crash leftovers from the ledger's atomic writes
                     // are megabytes each; collect them with the prune
@@ -1226,7 +1248,7 @@ async fn poll_loop(
             // then ignored still expires.
             let idle_since = if last == 0 { started } else { last };
             if poll_start.saturating_sub(idle_since) > idle_ttl {
-                eprintln!("terhubd: no client request for {idle_ttl}s; exiting (idle timeout)");
+                log_line!("terhubd: no client request for {idle_ttl}s; exiting (idle timeout)");
                 shutdown.store(true, Ordering::SeqCst);
                 break;
             }
@@ -1236,7 +1258,7 @@ async fn poll_loop(
         // running — trip shutdown so the process exits and a fresh
         // start re-checks from scratch.
         if let Err(e) = runtime_guard.verify() {
-            eprintln!("terhubd: runtime dir check failed: {e:#}; shutting down");
+            log_line!("terhubd: runtime dir check failed: {e:#}; shutting down");
             shutdown.store(true, Ordering::SeqCst);
             break;
         }
@@ -1247,6 +1269,7 @@ async fn poll_loop(
             tokio::task::spawn_blocking(move || poll::poll_sync(prev, &manifests, tune)).await;
         match next {
             Ok((mut next, sessions, foreground, outage, live_panes)) => {
+                poll::note_sticky("poll-panic", None);
                 // Fold the poll result back under one lock hold: hooks that
                 // landed during the poll are in the live registry but were
                 // never in the pre-poll clone poll_sync saw, so merging them
@@ -1269,7 +1292,7 @@ async fn poll_loop(
                     // next tick check trips shutdown right after.
                     match runtime_guard.verify() {
                         Ok(()) => save_registry(&runtime.join("registry.json"), &snap),
-                        Err(e) => eprintln!("terhubd: refusing registry save: {e:#}"),
+                        Err(e) => log_line!("terhubd: refusing registry save: {e:#}"),
                     }
                     t
                 };
@@ -1313,6 +1336,11 @@ async fn poll_loop(
                     });
                 }
             }
+            // One bad poll must not end polling: keep the last registry
+            // and try again on the next tick.
+            Err(e) if e.is_panic() => {
+                poll::note_sticky("poll-panic", Some(format!("poll panicked: {e}")));
+            }
             Err(_) => break, // runtime shutting down
         }
     }
@@ -1330,8 +1358,8 @@ async fn log_entry(entry: history::Entry) {
     let path = history::ledger_path();
     match tokio::task::spawn_blocking(move || history::append_entry(&path, &entry)).await {
         Ok(Ok(())) => {}
-        Ok(Err(e)) => eprintln!("terhubd: ledger append failed ({e})"),
-        Err(e) => eprintln!("terhubd: ledger append task failed ({e})"),
+        Ok(Err(e)) => log_line!("terhubd: ledger append failed ({e})"),
+        Err(e) => log_line!("terhubd: ledger append task failed ({e})"),
     }
 }
 
@@ -1344,7 +1372,7 @@ fn load_registry(path: &Path) -> HashMap<String, AgentRecord> {
     let values: Vec<serde_json::Value> = match serde_json::from_str(&text) {
         Ok(v) => v,
         Err(e) => {
-            eprintln!(
+            log_line!(
                 "terhubd: registry {} unreadable ({e:#}); starting fresh",
                 path.display()
             );
@@ -1362,7 +1390,7 @@ fn load_registry(path: &Path) -> HashMap<String, AgentRecord> {
         }
     }
     if dropped > 0 {
-        eprintln!(
+        log_line!(
             "terhubd: registry {}: dropped {dropped} corrupt record(s)",
             path.display()
         );
@@ -1375,7 +1403,7 @@ fn load_registry(path: &Path) -> HashMap<String, AgentRecord> {
     let stripped = crate::agent::strip_legacy_handles(&mut out);
     if stripped > 0 {
         crate::agent::ensure_handles(&mut out);
-        eprintln!(
+        log_line!(
             "terhubd: rewrote {stripped} session-bearing handle(s) to the sessionless scheme"
         );
     }
@@ -1409,7 +1437,7 @@ where
     // writing. The poll-loop tick check aborts the daemon right after.
     match runtime_guard.verify() {
         Ok(()) => save_registry(path, &snap),
-        Err(e) => eprintln!("terhubd: refusing registry save: {e:#}"),
+        Err(e) => log_line!("terhubd: refusing registry save: {e:#}"),
     }
     result
 }
