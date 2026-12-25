@@ -1598,6 +1598,12 @@ fn poll_panes(
         // Bell evidence for this pass, derived once: every branch below
         // mirrors it fresh instead of carrying the old cut.
         let (bell_now, bell_reason_now) = bell_evidence(screen_hit.as_ref(), pane.bell);
+        // The agent whose background job is on screen right now. Its row
+        // is not idling however still the pane is, so the quiet clock is
+        // held at now and starts counting only once the job ends.
+        let background_agent = screen_hit
+            .as_ref()
+            .and_then(|h| h.agent.clone().filter(|a| h.live_background(a)));
         let replaced_by_live_agent = old.is_some_and(|rec| {
             rec.source == Source::Hook
                 && (proc_hit
@@ -1764,10 +1770,22 @@ fn poll_panes(
                 }
             };
             (r.screen_hash, r.quiet_since) = track_quiet((r.screen_hash, r.quiet_since), hash, now);
+            let background = background_agent.as_deref() == Some(r.agent.as_str());
+            if background {
+                r.quiet_since = now;
+            }
             // A stopped agent is paused, not hung: the stuck gate must
             // not fire on a tree that was frozen on purpose.
             if !paused {
-                apply_hook_stuck_gate(&mut r, has_proc, now, tune.stuck_secs, tune.quiet_idle_secs);
+                // A background job may wait on I/O without using CPU: no
+                // hang to judge, and an earlier trip is released.
+                apply_hook_stuck_gate(
+                    &mut r,
+                    has_proc && !background,
+                    now,
+                    tune.stuck_secs,
+                    tune.quiet_idle_secs,
+                );
             }
             // Bell is reset-each-pass: mirror this poll's flag, never carry.
             (r.bell, r.bell_reason) = (bell_now, bell_reason_now.clone());
@@ -1818,6 +1836,9 @@ fn poll_panes(
             tune.done_idle_secs,
         ) {
             (rec.screen_hash, rec.quiet_since) = refresh_quiet(carried, hash, &rec, now);
+            if background_agent.as_deref() == Some(rec.agent.as_str()) {
+                rec.quiet_since = now;
+            }
             // Bell is reset-each-pass: mirror this poll's flag, never carry.
             (rec.bell, rec.bell_reason) = (bell_now, bell_reason_now.clone());
             if rec.summary.is_empty() {
