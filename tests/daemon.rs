@@ -34,11 +34,15 @@ struct TestDaemon {
 
 impl TestDaemon {
     fn start() -> Self {
+        Self::start_with_stderr(std::process::Stdio::null())
+    }
+
+    fn start_with_stderr(stderr: std::process::Stdio) -> Self {
         let bin = env!("CARGO_BIN_EXE_terhubd");
         let child = Command::new(bin)
             .stdin(std::process::Stdio::null())
             .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
+            .stderr(stderr)
             .spawn()
             .expect("spawn terhubd");
         assert!(
@@ -452,4 +456,75 @@ fn state_accuracy_live_agent_without_work_evidence() {
     assert!(wait_for(|| !daemon::daemon_alive(), 50));
     let _ = std::fs::remove_dir_all(&runtime);
     let _ = std::fs::remove_dir_all(&data);
+}
+
+/// A daemon that cannot write its log must keep polling.
+///
+/// The runtime dir is a tmpfs; when it filled up, the "registry save
+/// failed" warning could not be written either, `eprintln!` panicked, and
+/// the poll loop was gone. The daemon went on answering with rows frozen
+/// at their last hook event, so finished agents read `working` for hours.
+#[test]
+fn unwritable_log_does_not_stop_polling() {
+    let _env = env_guard();
+    assert!(
+        terhub::tmux::Tmux::available(),
+        "tmux is required for this suite (CI installs it)"
+    );
+    let stamp = std::process::id();
+    let runtime = std::env::temp_dir().join(format!("terhubd-full-{stamp}"));
+    let _ = std::fs::remove_dir_all(&runtime);
+    // A directory where the registry file belongs: every save fails, so
+    // every poll has something to log.
+    std::fs::create_dir_all(runtime.join("registry.json")).unwrap();
+    let data = std::env::temp_dir().join(format!("terhubd-full-data-{stamp}"));
+    let _ = std::fs::remove_dir_all(&data);
+    let config = std::env::temp_dir().join(format!("terhubd-full-cfg-{stamp}.toml"));
+    let _ = std::fs::remove_file(&config);
+    // SAFETY: this test holds ENV_LOCK, like every other test here.
+    unsafe {
+        std::env::set_var("TERHUB_RUNTIME_DIR", &runtime);
+        std::env::set_var("TERHUB_DATA_DIR", &data);
+        std::env::set_var("TERHUB_CONFIG", &config);
+        std::env::set_var(
+            terhub::tmux::SOCKET_ENV,
+            format!("terhub-daemon-full-{stamp}"),
+        );
+    }
+    let tmux = terhub::tmux::Tmux::new().unwrap();
+    let name = format!("terhub-full-{stamp}");
+    tmux.new_session(&name, None, None).unwrap();
+
+    let full = std::fs::OpenOptions::new()
+        .write(true)
+        .open("/dev/full")
+        .unwrap();
+    let _daemon = TestDaemon::start_with_stderr(full.into());
+    // Let the first poll hit the failing save.
+    std::thread::sleep(Duration::from_secs(3));
+
+    // Only a live poll loop drops a record for a pane tmux doesn't list.
+    let ghost = "%999999";
+    let ev = HookEvent {
+        pane: ghost.to_string(),
+        agent: "claude".to_string(),
+        state: AgentState::Working,
+        summary: "prompt submitted".to_string(),
+        prompt: String::new(),
+        model: String::new(),
+        ctx: None,
+        wake: None,
+    };
+    daemon::send_event(&ev, Duration::from_secs(2)).unwrap();
+    let dropped = wait_for(
+        || {
+            daemon::fetch_snapshot(Duration::from_secs(2))
+                .is_ok_and(|s| s.agents.iter().all(|a| a.pane != ghost))
+        },
+        100,
+    );
+    let _ = tmux.kill_session(&name);
+    let _ = std::fs::remove_dir_all(&runtime);
+    let _ = std::fs::remove_dir_all(&data);
+    assert!(dropped, "the poll loop died with the log");
 }
