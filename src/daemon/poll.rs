@@ -856,8 +856,7 @@ pub(crate) fn reconcile_hook_promotion(
     let background_work = screen_hit.is_some_and(|h| h.live_background(&r.agent));
     let stale_for = |state: AgentState| {
         quiet_decay_due(quiet_for_now, quiet_idle_secs)
-            && (state == AgentState::Looping
-                || (state == AgentState::Working && !background_work))
+            && (state == AgentState::Looping || (state == AgentState::Working && !background_work))
     };
 
     if let Some(base) = r.promo_base {

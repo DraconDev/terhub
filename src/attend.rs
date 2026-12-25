@@ -136,8 +136,9 @@ pub fn peek_report(
     } else {
         String::new()
     };
-    let mut out =
-        format!("{session}:{window} — {total_panes} pane(s), {needy} need you{q_note}{idle_note}\n");
+    let mut out = format!(
+        "{session}:{window} — {total_panes} pane(s), {needy} need you{q_note}{idle_note}\n"
+    );
     let mut newest: Option<(&str, u64)> = None;
     for row in rows {
         let mark = if row.pane.active { "*" } else { " " };

@@ -458,7 +458,10 @@ Per pane it merges three signals:
    prints whatever it prints, and most print nothing that matches an idle
    pattern, so without this they read `working` forever (their REPL keeps
    burning CPU, so stuck detection never trips either). The screen moving
-   again flips them straight back to `working`; `0` disables it. Stuck is
+   again flips them straight back to `working`; `0` disables it. Live
+   background work is exempt: a Claude pane whose footer still counts
+   `1 shell` or `2 background tasks` stays `working` however still it is,
+   until the count clears (a dev server left in the background counts too). Stuck is
    still CPU-based, so it outranks the quiet flip and an `idle` row can
    still escalate to `stuck`. A `waiting` row works the same way but on a
    longer clock: `waiting_idle_secs` (default 30 minutes). Agents whose

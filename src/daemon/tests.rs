@@ -1151,6 +1151,61 @@ fn vibe_background_work_stays_working_through_foreground_stillness() {
 }
 
 #[test]
+fn claude_background_job_stays_working_until_its_footer_clears() {
+    use crate::daemon::poll::reconcile_hook_promotion;
+    let now = 100_000;
+    let quiet_for = QUIET_IDLE_SECS + 700;
+    let manifests = builtin_compiled();
+    let banner = "✻ Baked for 34s · done 2:22 · 1 shell still running\n❯ \n";
+    let one = "  ⏵⏵ bypass permissions on · 1 shell · ↓ to manage\n";
+    let many = "  ⏵⏵ bypass permissions on · 2 background tasks · ↓ to manage\n";
+    let plan = "  ⏸ plan mode on · 2 shells · ↓ to manage\n";
+    let none = "  ⏵⏵ bypass permissions on (shift+tab to cycle)\n";
+    for (screen, want) in [
+        (format!("{banner}{one}"), AgentState::Working),
+        (format!("{banner}{many}"), AgentState::Working),
+        (format!("❯ \n{many}"), AgentState::Working),
+        (format!("❯ \n{plan}"), AgentState::Working),
+        // The banner is transcript text: it outlives the job.
+        (format!("{banner}{none}"), AgentState::Idle),
+        (format!("❯ \n{none}"), AgentState::Idle),
+    ] {
+        let hit = crate::agent::classify_screen(&manifests, "claude", &screen, false, false);
+
+        // Hook-owned row: the turn ended, the job did not.
+        let mut r = hook_record(now - 60);
+        r.agent = "claude".to_string();
+        r.state = AgentState::Idle;
+        r.summary = "response finished".to_string();
+        reconcile_hook_promotion(
+            &mut r,
+            true,
+            hit.as_ref(),
+            Some("claude"),
+            now,
+            quiet_for,
+            QUIET_IDLE_SECS,
+        );
+        assert_eq!(r.state, want, "hook row over {screen:?}");
+
+        // The same screen once the hook has lapsed.
+        let mut old = carried("claude", AgentState::Working, 500, now - 2_000, now - 2_000);
+        old.quiet_since = now - quiet_for;
+        let rec = merge_record(
+            Some(&old),
+            false,
+            hit,
+            Some(("claude", 500)),
+            &test_pane(),
+            now,
+            STUCK_SECS,
+        )
+        .expect("live Claude process");
+        assert_eq!(rec.state, want, "merged row over {screen:?}");
+    }
+}
+
+#[test]
 fn quiet_idle_zero_disables_the_flip() {
     let now = 100_000;
     let mut old = carried("pi", AgentState::Working, 500, now - 4, now - 900);
