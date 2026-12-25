@@ -250,6 +250,7 @@ status bar, no modes except small popups:
   screen meaningfully changed — spinner frames, footer-tip carousels, and
   counter ticks (elapsed times, token rates) don't count, so a spinner
   can't look busy forever; a changed summary line still resets it.
+  A pane with a live background job holds it at zero until the job ends.
   Unclaimed panes fall back to tmux's window-activity age. Every row
   shows that age, `working` rows included: it is what separates
   "streaming" from "frozen on the same frame". A `working` row is never

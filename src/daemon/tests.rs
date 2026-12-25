@@ -680,6 +680,43 @@ fn poll_recovers_legacy_claude_idle_notification() {
 }
 
 #[test]
+fn a_background_job_holds_the_idle_clock_until_it_ends() {
+    let dir = std::env::temp_dir().join(format!("terhub-poll-bgclock-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    fake_tmux_file_screen(&dir, 999_999_999, "claude");
+    let tmux = crate::tmux::Tmux::test(dir.join("tmux"));
+    let manifests = builtin_compiled();
+    let busy = "✻ Crunched for 21s · done 2:40 · 1 shell still running\n❯ \n  ⏵⏵ bypass permissions on · 1 shell · ↓ to manage\n";
+    let over = "✻ Crunched for 21s · done 2:40 · 1 shell still running\n❯ \n  ⏵⏵ bypass permissions on (shift+tab to cycle)\n";
+    for source in [Source::Hook, Source::Proc] {
+        let poll = |screen: &str| {
+            std::fs::write(dir.join("screen.txt"), screen).unwrap();
+            let now = now_unix();
+            let mut old = hook_record(now);
+            old.pane = "%50".to_string();
+            old.agent = "claude".to_string();
+            old.state = AgentState::Idle;
+            old.source = source;
+            old.screen_hash = screen_hash(screen);
+            old.quiet_since = now - 3_420;
+            let prev = HashMap::from([(old.pane.clone(), old)]);
+            let (next, _, _, _, _) = poll_sync_with(&tmux, prev, &manifests, Tunables::default());
+            (next["%50"].clone(), now)
+        };
+        // Still for 57 minutes, but the job runs: not idling.
+        let (rec, now) = poll(busy);
+        assert_eq!(rec.state, AgentState::Working, "{source:?}");
+        assert!(rec.quiet_since >= now, "{source:?} row kept idling");
+        // The same stillness with no job is real idle time.
+        let (rec, now) = poll(over);
+        assert_eq!(rec.state, AgentState::Idle, "{source:?}");
+        assert_eq!(rec.quiet_since, now - 3_420, "{source:?}");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn digit_only_error_step_keeps_hash_but_resets_quiet() {
     // "Error: 1 failed" → "Error: 2 failed": digit-fuzzing hides the
     // step from the screen hash (same hash), but the changed summary
