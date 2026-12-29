@@ -2466,6 +2466,47 @@ fn exclude_line_is_not_or_combined_across_tokens() {
     assert_eq!(ids(&app), vec!["%1"]);
 }
 
+#[test]
+fn standing_exclude_does_not_hide_agents_by_summary_or_shell_window_name() {
+    use crate::agent::AgentState;
+    let mut app = App::new(AppConfig {
+        filter: "!bash !micro !zsh".to_string(),
+        ..AppConfig::default()
+    });
+    // Per-token `!` is normalized at startup so the chip displays cleanly.
+    assert_eq!(app.exclude, "bash micro zsh");
+    app.panes = vec![
+        Pane::test("%6", "D", "agy"),
+        Pane::test("%403", "zsh", "agy"),
+        Pane::test("%3", "zsh", "zsh"),
+        Pane::test("%11", "zsh", "bun"),
+    ];
+    let mut with_bash_summary = record("%6", "gemini", AgentState::Working, 10);
+    with_bash_summary.summary = "cd /repo && bash scripts/gate.sh".to_string();
+    app.agents.insert("%6".to_string(), with_bash_summary);
+    app.agents.insert(
+        "%403".to_string(),
+        record("%403", "gemini", AgentState::Working, 10),
+    );
+    app.refresh_filtered();
+    // Both Gemini agents survive; the bare zsh shell and unclaimed
+    // bun pane in a `zsh`-named window stay excluded.
+    let mut kept = ids(&app);
+    kept.sort();
+    assert_eq!(kept, vec!["%403", "%6"]);
+    // Live search still matches summary text.
+    app.filter = "bash".to_string();
+    app.refresh_filtered();
+    assert_eq!(ids(&app), vec!["%6"]);
+    // Standing excludes still match agent names directly.
+    app.filter.clear();
+    app.exclude = "gemini".to_string();
+    app.refresh_filtered();
+    let mut remaining = ids(&app);
+    remaining.sort();
+    assert_eq!(remaining, vec!["%11", "%3"]);
+}
+
 fn legend_texts(rows: &[SettingRow]) -> Vec<String> {
     rows.iter()
         .filter_map(|r| match r {

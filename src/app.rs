@@ -20,7 +20,7 @@ mod git;
 mod settings;
 
 pub use commands::{expand_command, spawn_window_name};
-use filter::{LEGEND, pane_matches_excludes, pane_matches_include};
+use filter::{LEGEND, normalize_exclude_tokens, pane_matches_excludes, pane_matches_include};
 use git::git_diff_stat;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Mode {
@@ -596,17 +596,11 @@ pub struct App {
 
 impl App {
     pub fn new(config: AppConfig) -> Self {
-        // Old configs wrote `!zsh` to mean "exclude zsh"; the new
-        // exclude line stores bare tokens, so a single leading `!`
-        // is harmless noise (the line is already exclude). Strip
-        // once here so every downstream consumer sees the same
-        // canonical form.
-        let exclude = config
-            .filter
-            .trim()
-            .trim_start_matches('!')
-            .trim()
-            .to_string();
+        // Old configs wrote `!zsh` or `!bash !micro !zsh` to mean
+        // "exclude these"; the exclude line stores bare tokens, so
+        // strip leading `!` from every token once here so the header
+        // chip and every downstream consumer see the canonical form.
+        let exclude = normalize_exclude_tokens(&config.filter);
         // No saved filter is active at startup: saved queries are
         // live includes, but the live filter starts empty (it is never
         // persisted) while `config.filter` carries the on-disk `[ui]`
@@ -2391,7 +2385,7 @@ impl App {
                     // stripped). The on-disk form re-adds the `!`
                     // in `persist_view` for back-compat with old
                     // configs.
-                    self.exclude = q.trim_start_matches('!').trim().to_string();
+                    self.exclude = normalize_exclude_tokens(&q);
                     // History records the committed input as the user
                     // typed it in this prompt — the bang-prefixed form
                     // — so recalling it into the standing editor
@@ -3259,7 +3253,7 @@ impl App {
         self.mode = Mode::PromptFilter;
         self.editing_standing = true;
         self.filter_before_edit.clone_from(&self.exclude);
-        let stripped = self.exclude.trim().trim_start_matches('!').trim();
+        let stripped = normalize_exclude_tokens(&self.exclude);
         if stripped.is_empty() {
             self.input = "!".to_string();
         } else {
@@ -3390,7 +3384,7 @@ impl App {
     /// so the table never momentarily shows the un-normalized form.
     fn apply_live_filter(&mut self) {
         if self.editing_standing {
-            self.exclude = self.input.trim().trim_start_matches('!').trim().to_string();
+            self.exclude = normalize_exclude_tokens(&self.input);
         } else {
             let q = self.input.trim().to_string();
             self.filter = q.clone();

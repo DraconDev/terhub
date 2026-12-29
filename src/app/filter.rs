@@ -57,6 +57,33 @@ pub(crate) fn pane_matches_include(p: &Pane, rec: Option<&AgentRecord>, tokens: 
     !any_positive || positive_hit
 }
 
+/// True when `q` (already lowercased) matches a standing-exclude
+/// target. Unlike live search, standing excludes skip `summary`
+/// (an agent running or mentioning `bash` must not vanish) and skip
+/// `window_name` when an agent is detected (a pane running `agy` or
+/// `claude` inside a tab still named `zsh` is not a shell).
+fn pane_match_exclude(p: &Pane, rec: Option<&AgentRecord>, q: &str) -> bool {
+    let hit = |s: &str| s.to_lowercase().contains(q);
+    hit(&p.id)
+        || hit(&p.session)
+        || (rec.is_none() && hit(&p.window_name))
+        || p.index.to_string().contains(q)
+        || hit(&p.command)
+        || hit(&p.path)
+        || rec.is_some_and(|r| hit(&r.agent) || hit(r.state.label()) || hit(r.display_label()))
+}
+
+/// Normalize a standing-exclude query into bare space-separated tokens,
+/// stripping leading `!` from every token so legacy forms like
+/// `!bash !micro !zsh` display and persist cleanly.
+pub(crate) fn normalize_exclude_tokens(raw: &str) -> String {
+    raw.split_whitespace()
+        .map(|t| t.trim().trim_start_matches('!').trim())
+        .filter(|t| !t.is_empty())
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
 /// Multi-token NOT-OR for the standing filter: a row is kept only
 /// if it matches NONE of the (lowercased) tokens. A leading `!` on
 /// any token is stripped before matching so the prompt's
@@ -65,7 +92,7 @@ pub(crate) fn pane_matches_include(p: &Pane, rec: Option<&AgentRecord>, tokens: 
 pub(crate) fn pane_matches_excludes(p: &Pane, rec: Option<&AgentRecord>, tokens: &[&str]) -> bool {
     for tok in tokens {
         let stripped = tok.trim().trim_start_matches('!');
-        if !stripped.is_empty() && pane_match_any(p, rec, stripped) {
+        if !stripped.is_empty() && pane_match_exclude(p, rec, stripped) {
             return false;
         }
     }
