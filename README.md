@@ -182,3 +182,7 @@ cargo test --offline
 cargo clippy --offline --all-targets -- -D warnings
 cargo fmt --check
 ```
+
+---
+
+More Rust crates and tools by Dracon: [dracon.uk/crates](https://dracon.uk/crates)
