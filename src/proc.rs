@@ -1392,6 +1392,12 @@ mod tests {
     }
 
     #[test]
+    fn grok_binary_detects_as_grok() {
+        assert_eq!(match_proc("grok", "grok"), Some("grok"));
+        assert!(is_agent_bin("grok"));
+    }
+
+    #[test]
     fn vibe_launcher_and_terminal_binary_share_the_agent_identity() {
         assert_eq!(match_proc("vibe", ""), Some("vibe"));
         assert_eq!(match_proc("vibe-rs", ""), Some("vibe"));

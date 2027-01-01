@@ -1642,6 +1642,46 @@ pub fn builtin_manifests() -> Vec<Manifest> {
             busy: vibe_busy,
             phase: vibe_background_tasks,
         },
+        Manifest {
+            // Grok Build keeps its `❯` composer on screen all the time, so
+            // the box is chrome. The live turn is the spinner row that ends
+            // in a `[stop]` button; the end of a turn is `Worked for 10s`.
+            agent: "grok".to_string(),
+            // The task dock sits between the spinner and the composer and
+            // can push the spinner above the default tail.
+            tail: Some(30),
+            commands: vec!["grok".to_string()],
+            working: vec![],
+            waiting: vec![
+                // Question picker footer.
+                r"^\s*┃\s+↑/↓ navigate\b.*\bEnter:submit\b".to_string(),
+                // Approval card option.
+                r"^\s*┃\s+(?:\d\s+)?\([○●]\)\s+Yes, proceed\b".to_string(),
+                r"^\s*Do you trust the contents of this directory\?".to_string(),
+            ],
+            error: vec![r"^\s*(?-i:Turn failed)\b".to_string()],
+            limited: vec![
+                "rate limit".to_string(),
+                "usage limit".to_string(),
+                "quota".to_string(),
+                "\\b429\\b".to_string(),
+            ],
+            done: vec![r"^\s*(?-i:Worked for) \d".to_string()],
+            idle: vec![],
+            idle_fallback: vec![r"\bCtrl\+[x.]:shortcuts\b".to_string()],
+            waiting_unless: vec![],
+            busy: vec![
+                r"^\s*[⠀-⣿]\s.*\[stop\]".to_string(),
+                r"^\s*[⠀-⣿]\s+Starting session…".to_string(),
+                // Background work outlives the turn: the task dock, or
+                // the status line that replaces it when the dock is off.
+                r"^\s*[▾▸] Tasks [1-9]".to_string(),
+                r"^\s*◎\s.*\bstill running\b".to_string(),
+                r"^\s*◎\s+waiting · send a message to interrupt".to_string(),
+                r"^\s*(?-i:Worked for) \d.*\bstill running\b".to_string(),
+            ],
+            phase: vec![r"^\s*[⠀-⣿]\s.*\[stop\]".to_string()],
+        },
     ]
 }
 
@@ -4235,6 +4275,52 @@ mod tests {
         })
         .unwrap();
         assert_eq!(m.classify("busy doing things\n❯\n", 0), None);
+    }
+
+    /// Screens captured from Grok Build 2.0.31.
+    #[test]
+    fn grok_screens_classify() {
+        let m = compiled();
+        let composer = "  ╭────────────╮\n  │ ❯          │\n  ╰─ Claude Opus 5.6 (low) ─╯\n\n";
+        let rest = "  Shift+Tab:mode  │  Ctrl+x:shortcuts      [unified]\n";
+        let live = "  Shift+Tab:mode  │  Ctrl+c:cancel  │  Ctrl+x:shortcuts      [unified]\n";
+        let dock = "   ▾ Tasks 1\n   ⸬ Run 25-second background sleep      2s\n";
+        let spinner = "   ⠴ probe file creation… 0.1s      4.1s ⇣22.0k [↓][stop]\n";
+        let cases = [
+            (format!("   ⠹ Starting session… 0.4s\n{composer}{rest}"), AgentState::Working),
+            (format!("{spinner}{composer}{live}"), AgentState::Working),
+            // A previous turn's marker above a live one is history.
+            (
+                format!("     Worked for 10s\n     ❯ next\n{spinner}{dock}{composer}{live}"),
+                AgentState::Working,
+            ),
+            (format!("     ok\n     Worked for 10s\n{composer}{rest}"), AgentState::Done),
+            // The turn ended but its background task has not.
+            (format!("     ok\n     Worked for 7.6s\n{dock}{composer}{rest}"), AgentState::Working),
+            (
+                format!("     Worked for 2.0s · 1 command still running\n{composer}{rest}"),
+                AgentState::Working,
+            ),
+            (format!("{composer}{rest}"), AgentState::Idle),
+            (
+                "   ◆ Waiting for answers: Pick red or blue.…   3.9s ⇣22.1k [stop]\n  ┃\n  ┃  Pick red or blue.\n  ┃\n  ┃  1 (○) Red\n  ┃  2 (○) Blue\n  ┃  z (○) Type your answer here\n  ┃\n  ┃  ↑/↓ navigate · y copy      Enter:submit\n  ┃\n\n  Tab:next answer  │  Esc:scrollback  │  Shift+x:dismiss      [unified]\n".to_string(),
+                AgentState::Waiting,
+            ),
+            (
+                "   ◆ Python open on fd 1234… 1.0s      6.9s ⇣22.2k [↓][stop]\n  ┃\n  ┃  ›  Python open on fd 1234\n  ┃  e edit pattern\n  ┃\n  ┃  1 (○) Always allow: python3 -c\n  ┃  3 (●) Yes, proceed\n  ┃  4 (○) No, reject (type to add feedback)\n  ┃\n\n  1/5:select  │  Tab:next option  │  Ctrl+c:cancel      [unified]\n".to_string(),
+                AgentState::Waiting,
+            ),
+            (
+                "        Do you trust the contents of this directory?\n             /tmp/x\n        Yes, proceed      y\n        No, quit          n\n".to_string(),
+                AgentState::Waiting,
+            ),
+        ];
+        for (screen, want) in cases {
+            let hit = classify_screen(&m, "grok", &screen, false, false)
+                .unwrap_or_else(|| panic!("no verdict:\n{screen}"));
+            assert_eq!(hit.agent.as_deref(), Some("grok"));
+            assert_eq!(hit.state, want, "{}\n{screen}", hit.summary);
+        }
     }
 
     #[test]
