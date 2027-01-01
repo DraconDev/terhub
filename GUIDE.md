@@ -348,7 +348,7 @@ rules is set. Example: `name = "git status"`, `key = "G"`,
 Spawn profiles name the agents `w` offers: `[[profile]]` with `name`,
 `program`, and optional `dir` (start directory). Without any
 `[[profile]]` the builtins apply (`claude`, `codex`, `pi`, `gemini`,
-`muse`); user entries replace them wholesale. Example:
+`muse`, `vibe`, `grok`); user entries replace them wholesale. Example:
 `name = "pi-fast"`, `program = "pi --model fast"`.
 
 Message templates are reusable prompt snippets: `[[template]]` with
@@ -443,7 +443,7 @@ Per pane it merges three signals:
    the pane has been reused (exit one agent, start another in it) and the
    live agent replaces the ended agent's hook immediately.
 2. **Process tree** — the pane's descendants are matched against the agent
-   catalog (claude, codex, gemini, pi, muse, aider, crush, opencode, …),
+   catalog (claude, codex, gemini, pi, muse, grok, aider, crush, opencode, …),
    seeing
    through wrappers like shells and `systemd-inhibit`. Aliased frontends
    resolve to their engine (`agy` → gemini, `claude-code` → claude).
@@ -506,7 +506,7 @@ Per pane it merges three signals:
    Each `0` disables its flip. Fresh hooks are never second-guessed this
    way.
 3. **Screen patterns** — built-in manifests for claude/codex/gemini/muse/
-   opencode match the pane's command and recent screen text. The freshest
+   opencode/grok match the pane's command and recent screen text. The freshest
    matching
    line decides, so current output overrides stale scrollback; `waiting`/
    `error` on screen win over the process state. Harness dashboards (muxa,

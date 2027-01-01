@@ -34,6 +34,7 @@ const AGENT_BINS: &[&str] = &[
     "copilot",
     "minimax-code",
     "vibe",
+    "grok",
 ];
 
 /// The bundled terminal binary shares the launcher's agent identity.
