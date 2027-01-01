@@ -1653,8 +1653,10 @@ pub fn builtin_manifests() -> Vec<Manifest> {
             commands: vec!["grok".to_string()],
             working: vec![],
             waiting: vec![
-                // Question picker footer.
-                r"^\s*┃\s+↑/↓ navigate\b.*\bEnter:submit\b".to_string(),
+                // Question picker: its status row, and the footer, which
+                // gains a `[1/2]` counter when there are several questions.
+                r"^\s*◆ Waiting for answers:".to_string(),
+                r"^\s*┃\s+(?:\[\d+/\d+\]\s+)?↑/↓ navigate\b".to_string(),
                 // Approval card option.
                 r"^\s*┃\s+(?:\d\s+)?\([○●]\)\s+Yes, proceed\b".to_string(),
                 r"^\s*Do you trust the contents of this directory\?".to_string(),
@@ -4304,6 +4306,11 @@ mod tests {
             (format!("{composer}{rest}"), AgentState::Idle),
             (
                 "   ◆ Waiting for answers: Pick red or blue.…   3.9s ⇣22.1k [stop]\n  ┃\n  ┃  Pick red or blue.\n  ┃\n  ┃  1 (○) Red\n  ┃  2 (○) Blue\n  ┃  z (○) Type your answer here\n  ┃\n  ┃  ↑/↓ navigate · y copy      Enter:submit\n  ┃\n\n  Tab:next answer  │  Esc:scrollback  │  Shift+x:dismiss      [unified]\n".to_string(),
+                AgentState::Waiting,
+            ),
+            // Several questions, with the status row out of view.
+            (
+                "  ┃  1 (○) Unschedule all four\n  ┃  z (○) Type your answer here\n  ┃\n  ┃  [1/2] ↑/↓ navigate · ←/→ question · y copy\n  ┃\n\n  Tab:next answer  │  Esc:scrollback  │  Shift+x:dismiss      [unified]\n".to_string(),
                 AgentState::Waiting,
             ),
             (
